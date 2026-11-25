@@ -1,26 +1,9 @@
 use anyhow::Context;
-use tokio::process::Command;
-use update_manifest::{Channel, PackageName, chain::channel_of};
+use update_manifest::{Channel, chain::channel_of};
 use update_proto::{DownloadStatus, FailedStep, Phase};
 
-use super::{AtStep, Engine, StepFailure};
-use crate::{pacman_conf::with_channel, process::stream, utils::atomic_write::write_atomically};
-
-/// The pacman operations that move the system to the next release.
-#[derive(Clone, Copy, Debug)]
-pub(super) enum Transaction {
-    DownloadOnly,
-    Upgrade,
-}
-
-impl Transaction {
-    fn operation(self) -> &'static str {
-        match self {
-            Self::DownloadOnly => "-Syuw",
-            Self::Upgrade => "-Syu",
-        }
-    }
-}
+use super::{AtStep, Engine, StepFailure, pacman::Transaction};
+use crate::{pacman_conf::with_channel, utils::atomic_write::write_atomically};
 
 impl Engine {
     pub(super) async fn download(&self) -> Result<(), StepFailure> {
@@ -66,25 +49,5 @@ impl Engine {
         )
         .await
         .with_context(|| format!("cannot write {}", paths.override_pacman_conf.display()))
-    }
-
-    /// One pacman transaction against the override configuration. New
-    /// packages join the system upgrade after `--`, so no name reads as an option.
-    pub(super) async fn run_pacman(
-        &self,
-        transaction: Transaction,
-        new_packages: &[PackageName],
-        phase: Phase,
-    ) -> anyhow::Result<()> {
-        let mut command = Command::new(&self.paths.tools.pacman);
-        command
-            .args([transaction.operation(), "--noconfirm", "--config"])
-            .arg(&self.paths.override_pacman_conf);
-        if !new_packages.is_empty() {
-            command
-                .args(["--needed", "--"])
-                .args(new_packages.iter().map(PackageName::as_str));
-        }
-        stream(&mut command, |line| self.published.line(phase, line)).await
     }
 }

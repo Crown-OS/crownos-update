@@ -21,6 +21,8 @@ pub struct Paths {
     pub socket_directory: PathBuf,
     pub runtime_directory: PathBuf,
     pub state_directory: PathBuf,
+    pub system_dbpath: PathBuf,
+    pub private_dbpath: PathBuf,
     pub os_release: PathBuf,
     pub pacman_conf: PathBuf,
     pub override_pacman_conf: PathBuf,
@@ -62,6 +64,8 @@ impl Paths {
             socket_directory: file(SOCKET_DIR),
             runtime_directory: file("/run/crownos/update"),
             state_directory: file("/var/lib/crownos/update"),
+            system_dbpath: file("/var/lib/pacman"),
+            private_dbpath: file("/var/lib/crownos/update/db"),
             os_release: file("/etc/os-release"),
             pacman_conf: file("/etc/pacman.conf"),
             override_pacman_conf: file("/run/crownos/update/pacman.conf"),
@@ -113,6 +117,11 @@ mod tests {
         assert_eq!(
             paths.tools.esp_kernel,
             Path::new("/usr/bin/crownos-esp-kernel")
+        );
+        assert_eq!(paths.system_dbpath, Path::new("/var/lib/pacman"));
+        assert_eq!(
+            paths.private_dbpath,
+            Path::new("/var/lib/crownos/update/db")
         );
         assert_eq!(paths.keyring.gpg, Path::new("/usr/bin/gpg"));
         assert_eq!(

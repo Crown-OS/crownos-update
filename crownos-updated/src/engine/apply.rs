@@ -7,7 +7,7 @@ use update_proto::{ApplyStep, FailedStep, Failure, NextRelease, Phase, Rollback}
 
 use super::{
     AtStep, Engine, StepFailure,
-    download::Transaction,
+    pacman::Transaction,
     persisted::{AppliedMarker, InProgressUpdate},
 };
 use crate::{
@@ -22,11 +22,11 @@ use crate::{
 
 const EXECUTABLE_BITS: u32 = 0o111;
 
-fn failed_at(step: ApplyStep) -> FailedStep {
+pub(super) fn failed_at(step: ApplyStep) -> FailedStep {
     FailedStep::Apply(step)
 }
 
-fn first_step_of(update: &InProgressUpdate) -> ApplyStep {
+pub(super) fn first_step_of(update: &InProgressUpdate) -> ApplyStep {
     update
         .completed
         .following()
@@ -49,10 +49,12 @@ impl Engine {
         let next = next
             .context("no update is available")
             .at(failed_at(ApplyStep::Snapshot))?;
-        let update = match self
+        let resumed = self
             .resumable_update(&next, installed.as_ref(), failure.as_ref())
-            .await
-        {
+            .await;
+        self.refuse_while_packages_are_installed(resumed.as_ref())
+            .await?;
+        let update = match resumed {
             Some(update) => {
                 self.begin(Phase::Applying(first_step_of(&update))).await;
                 update

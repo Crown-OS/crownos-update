@@ -42,8 +42,17 @@ holds the bytes of a sample snapshot. Change the alias name when it fails.
    valid CrownOS signature.
 2. **Download**: `pacman -Syuw` with a copy of `pacman.conf` that points
    `[crownos]` at the next release. A check starts the download
-   automatically.
-3. **Apply**: make a snapper snapshot, keep the kernel pair, write the
+   automatically. The download uses a private database path,
+   `/var/lib/crownos/update/db`, with `--logfile /dev/null`. Its `local`
+   entry is a symbolic link to `/var/lib/pacman/local`, so pacman knows the
+   installed packages. The download does not take the lock of the system
+   database and does not change the system database, so a package manager of
+   the user can run at the same time. The daemon removes a private `db.lck` that
+   a killed download left behind.
+3. **Apply**: when `/var/lib/pacman/db.lck` exists, stop before the snapshot
+   with the message "Another program is installing packages. Wait until it
+   stops, then try again." An update that already has its rollback keeps the
+   rollback in the failure. Then make a snapper snapshot, keep the kernel pair, write the
    rollback entry for rEFInd, run one `pacman -Syu`, point `/etc/pacman.conf`
    at the new release and run `/usr/lib/crownos/post-update` if the release
    has one. When an apply fails after the snapshot, or the daemon stops during
@@ -80,6 +89,7 @@ The daemon keeps its state in `/var/lib/crownos/update/`:
 | `state.toml` | The last check time, the next release and the last failure. |
 | `next-manifest.toml` | The signed manifest of the next release, as downloaded. |
 | `next-notes.md` | The release notes of the next release. |
+| `db/` | The private pacman database path of the download. |
 | `in-progress.toml` | Written before the pacman upgrade and after each later step: the two releases, the rollback snapshot and the last completed step. The daemon removes it when the update is complete. While it is there, only `apply` is allowed. |
 | `applied.toml` | Written after a successful update. It stays until the restart. |
 

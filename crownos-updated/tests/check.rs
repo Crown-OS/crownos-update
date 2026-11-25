@@ -7,6 +7,7 @@ use update_client::{
 };
 
 const OVERRIDE_CONF: &str = "--config ROOT/run/crownos/update/pacman.conf";
+const PRIVATE_DATABASE: &str = "--dbpath ROOT/var/lib/crownos/update/db --logfile /dev/null";
 
 #[tokio::test]
 async fn the_first_release_after_the_installed_one_is_offered_and_downloaded() -> TestResult {
@@ -49,7 +50,9 @@ async fn the_first_release_after_the_installed_one_is_offered_and_downloaded() -
         fixture.commands(),
         [
             "pacman -Qq".to_owned(),
-            format!("pacman -Syuw --noconfirm {OVERRIDE_CONF} --needed -- crowndock"),
+            format!(
+                "pacman -Syuw --noconfirm {OVERRIDE_CONF} {PRIVATE_DATABASE} --needed -- crowndock"
+            ),
         ]
     );
     assert!(

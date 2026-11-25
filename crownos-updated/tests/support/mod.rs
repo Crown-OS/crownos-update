@@ -1,6 +1,9 @@
 //! A fixture root with fake tools and a `file://` repository, and the daemon
 //! running against it.
 
+// Each test crate uses a part of this module.
+#![allow(dead_code)]
+
 use std::{
     fs,
     os::unix::fs::{MetadataExt, PermissionsExt},
@@ -132,6 +135,10 @@ impl Fixture {
         fs::read_to_string(self.root.join(path)).unwrap_or_default()
     }
 
+    pub fn link_target(&self, path: &str) -> Option<PathBuf> {
+        fs::read_link(self.root.join(path)).ok()
+    }
+
     pub fn exists(&self, path: &str) -> bool {
         self.root.join(path).exists()
     }
@@ -258,6 +265,7 @@ fn write_root(root: &Path, options: &Options<'_>) -> FixtureResult<()> {
         "snapper-list.json",
         r#"{"root": [{"number": 0, "userdata": null}, {"number": 3, "userdata": {"crownos-rollback": "0.4.0"}}, {"number": 5, "userdata": {"important": "yes"}}, {"number": 7, "userdata": {"crownos-rollback": "0.4.1"}}]}"#,
     )?;
+    fs::create_dir_all(root.join("var/lib/pacman/local"))?;
     fs::create_dir_all(root.join("efi/EFI/refind"))?;
     fs::create_dir_all(root.join("fail"))?;
     for (path, contents) in options.files {

@@ -4,6 +4,8 @@
 mod apply;
 mod check;
 mod download;
+mod package_lock;
+mod pacman;
 mod persisted;
 mod presets;
 mod restart;

@@ -7,6 +7,7 @@ use update_client::{
 };
 
 const OVERRIDE_CONF: &str = "--config ROOT/run/crownos/update/pacman.conf";
+const PRIVATE_DATABASE: &str = "--dbpath ROOT/var/lib/crownos/update/db --logfile /dev/null";
 const STANZA: &str = "menuentry \"Rollback to CrownOS 0.4.0\" {\n    \
     loader /EFI/CrownOS/rollback/vmlinuz-linux-cachyos\n    \
     initrd /EFI/CrownOS/rollback/initramfs-linux-cachyos.img\n    \
@@ -38,7 +39,7 @@ async fn wait_for_the_end(
 fn before_install() -> Vec<String> {
     [
         "pacman -Qq".to_owned(),
-        format!("pacman -Syuw --noconfirm {OVERRIDE_CONF} --needed -- crowndock"),
+        format!("pacman -Syuw --noconfirm {OVERRIDE_CONF} {PRIVATE_DATABASE} --needed -- crowndock"),
         "snapper --no-dbus -c root create --type single --print-number --description CrownOS 0.4.0 before update to 0.4.1 --userdata crownos-rollback=0.4.1".to_owned(),
         "crownos-esp-kernel keep".to_owned(),
         "snapper --no-dbus -c root --jsonout list".to_owned(),
@@ -533,5 +534,110 @@ async fn a_failed_preset_fails_the_update_and_keeps_the_record() -> TestResult {
             .read(APPLIED_PRESETS)
             .contains("crownos-new.service\n")
     );
+    Ok(())
+}
+
+const SYSTEM_LOCK: &str = "var/lib/pacman/db.lck";
+const PRIVATE_DATABASE_DIRECTORY: &str = "var/lib/crownos/update/db";
+
+#[tokio::test]
+async fn the_download_uses_a_private_database_that_links_the_installed_packages() -> TestResult {
+    let fixture = Fixture::start(&Options::chain())?;
+    let mut client = fixture.connect().await?;
+    client.check().await?;
+    wait_for(&mut client, |snapshot| {
+        snapshot
+            .next
+            .as_ref()
+            .is_some_and(|next| next.download == DownloadStatus::Complete)
+    })
+    .await?;
+    assert_eq!(
+        fixture.link_target(&format!("{PRIVATE_DATABASE_DIRECTORY}/local")),
+        Some(fixture.root.join("var/lib/pacman/local"))
+    );
+    assert!(!fixture.exists(SYSTEM_LOCK));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_held_pacman_lock_stops_a_new_update_before_the_snapshot() -> TestResult {
+    let fixture = Fixture::start(&Options::chain())?;
+    let mut client = fixture.connect().await?;
+    client.check().await?;
+    wait_for(&mut client, |snapshot| {
+        snapshot
+            .next
+            .as_ref()
+            .is_some_and(|next| next.download == DownloadStatus::Complete)
+    })
+    .await?;
+    std::fs::write(fixture.root.join(SYSTEM_LOCK), "")?;
+    let commands_before = fixture.commands();
+    client.apply().await?;
+    let snapshot = wait_for_the_end(&mut client, None).await?;
+    let failure = snapshot.failure.ok_or("no failure")?;
+    assert_eq!(failure.step, FailedStep::Apply(ApplyStep::Snapshot));
+    assert!(failure.rollback.is_none());
+    assert!(
+        failure.message.starts_with(
+            "Another program is installing packages. Wait until it stops, then try again."
+        ),
+        "{}",
+        failure.message
+    );
+    assert!(failure.message.contains("var/lib/pacman/db.lck"));
+    assert_eq!(fixture.commands(), commands_before);
+    assert!(snapshot.in_progress.is_none());
+
+    fixture.remove(SYSTEM_LOCK)?;
+    client.apply().await?;
+    let snapshot = wait_for_the_end(&mut client, Some(&failure)).await?;
+    assert!(snapshot.failure.is_none(), "{:?}", snapshot.failure);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_held_pacman_lock_keeps_the_rollback_of_a_resumed_update() -> TestResult {
+    let fixture = Fixture::start(&Options {
+        files: &[
+            (
+                "var/lib/crownos/update/state.toml",
+                "[next]\nversion = \"0.4.1\"\nrestart = \"reboot\"\nnew_packages = [\"crowndock\"]\n\
+                 download = \"complete\"\n\n[failure]\nmessage = \"pacman failed\"\n\n\
+                 [failure.step]\napply = \"install\"\n\n[failure.rollback]\nsnapshot = 7\nfrom = \"0.4.0\"\n",
+            ),
+            (SYSTEM_LOCK, ""),
+        ],
+        ..Options::chain()
+    })?;
+    let mut client = fixture.connect().await?;
+    let earlier = client.state().await?.failure;
+    client.apply().await?;
+    let snapshot = wait_for(&mut client, |snapshot| {
+        snapshot.is_idle()
+            && snapshot
+                .failure
+                .as_ref()
+                .is_some_and(|failure| failure.message.starts_with("Another program"))
+    })
+    .await?;
+    let failure = snapshot.failure.ok_or("no failure")?;
+    assert_eq!(failure.step, FailedStep::Apply(ApplyStep::Install));
+    assert_eq!(
+        failure.rollback.as_ref().map(|rollback| rollback.snapshot),
+        Some(SnapperNumber(7))
+    );
+    assert_ne!(Some(&failure), earlier.as_ref());
+    assert!(
+        !fixture
+            .commands()
+            .iter()
+            .any(|command| command.starts_with("pacman -Syu "))
+    );
+    fixture.remove(SYSTEM_LOCK)?;
+    client.apply().await?;
+    let snapshot = wait_for_the_end(&mut client, Some(&failure)).await?;
+    assert!(snapshot.failure.is_none(), "{:?}", snapshot.failure);
     Ok(())
 }
