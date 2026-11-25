@@ -16,6 +16,15 @@ struct ListedSnapshot {
     userdata: Option<HashMap<String, String>>,
 }
 
+impl ListedSnapshot {
+    fn rollback_target(&self) -> Option<&str> {
+        self.userdata
+            .as_ref()?
+            .get(ROLLBACK_USERDATA)
+            .map(String::as_str)
+    }
+}
+
 fn snapper(paths: &Paths) -> Command {
     let mut command = Command::new(&paths.tools.snapper);
     command.args(["--no-dbus", "-c", "root"]);
@@ -75,20 +84,31 @@ pub async fn prune_rollback_snapshots(paths: &Paths, keep: SnapperNumber) -> any
     Ok(())
 }
 
-fn rollback_snapshots(listing: &str) -> anyhow::Result<Vec<SnapperNumber>> {
+fn listed_snapshots(listing: &str) -> anyhow::Result<Vec<ListedSnapshot>> {
     let configurations: HashMap<String, Vec<ListedSnapshot>> =
         serde_json::from_str(listing).context("snapper printed an unexpected snapshot list")?;
-    Ok(configurations
-        .into_values()
-        .flatten()
-        .filter(|snapshot| {
-            snapshot
-                .userdata
-                .as_ref()
-                .is_some_and(|userdata| userdata.contains_key(ROLLBACK_USERDATA))
-        })
+    Ok(configurations.into_values().flatten().collect())
+}
+
+fn rollback_snapshots(listing: &str) -> anyhow::Result<Vec<SnapperNumber>> {
+    Ok(listed_snapshots(listing)?
+        .into_iter()
+        .filter(|snapshot| snapshot.rollback_target().is_some())
         .map(|snapshot| SnapperNumber(snapshot.number))
         .collect())
+}
+
+/// The release that the update after snapshot `number` was going to install.
+pub async fn release_after_snapshot(
+    paths: &Paths,
+    number: SnapperNumber,
+) -> anyhow::Result<Option<ReleaseVersion>> {
+    let listing = capture(snapper(paths).args(["--jsonout", "list"])).await?;
+    Ok(listed_snapshots(&listing)?
+        .iter()
+        .find(|snapshot| snapshot.number == number.0)
+        .and_then(ListedSnapshot::rollback_target)
+        .and_then(|target| target.parse().ok()))
 }
 
 #[cfg(test)]
@@ -108,6 +128,13 @@ mod tests {
             [SnapperNumber(3), SnapperNumber(7)]
         );
         assert!(rollback_snapshots("not json").is_err());
+        assert_eq!(
+            listed_snapshots(listing)?
+                .iter()
+                .find(|snapshot| snapshot.number == 7)
+                .and_then(ListedSnapshot::rollback_target),
+            Some("0.4.1")
+        );
         Ok(())
     }
 }

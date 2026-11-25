@@ -1,6 +1,7 @@
 //! The way back: a snapper snapshot of the root, the kept kernel pair and a
 //! hidden rEFInd entry that boots them.
 
+mod recovered;
 mod snapper;
 mod stanza;
 
@@ -9,8 +10,10 @@ use tokio::process::Command;
 use update_manifest::ReleaseVersion;
 use update_proto::SnapperNumber;
 
+pub use recovered::{RecoveredRoot, recovered_root};
 pub use snapper::{
-    create_rollback_snapshot, delete_snapshot, prune_rollback_snapshots, rollback_snapshot_exists,
+    create_rollback_snapshot, delete_snapshot, prune_rollback_snapshots, release_after_snapshot,
+    rollback_snapshot_exists,
 };
 
 use crate::{paths::Paths, process::capture, utils::atomic_write::write_atomically};
@@ -44,4 +47,11 @@ pub async fn write_rollback_entry(
     write_atomically(&paths.rollback_stanza, entry.as_bytes())
         .await
         .with_context(|| format!("cannot write {}", paths.rollback_stanza.display()))
+}
+
+/// Deletes the subvolumes that earlier rollbacks replaced. The helper never
+/// deletes the running root.
+pub async fn prune_replaced_roots(paths: &Paths) -> anyhow::Result<()> {
+    capture(Command::new(&paths.tools.replaced_roots).args(["prune", "--keep", "0"])).await?;
+    Ok(())
 }

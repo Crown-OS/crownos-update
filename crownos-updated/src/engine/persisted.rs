@@ -8,7 +8,7 @@ use tokio::fs;
 use update_manifest::{PackageName, ReleaseManifest, ReleaseVersion, RestartKind, RestartNeed};
 use update_proto::{
     ApplyStep, DownloadStatus, Failure, InProgress, NextRelease, PendingRestart, Rollback,
-    Snapshot, UnixSeconds,
+    SnapperNumber, Snapshot, UnixSeconds,
 };
 
 use crate::{
@@ -24,6 +24,7 @@ const NEXT_MANIFEST_FILE: &str = "next-manifest.toml";
 const NEXT_NOTES_FILE: &str = "next-notes.md";
 const APPLIED_FILE: &str = "applied.toml";
 const IN_PROGRESS_FILE: &str = "in-progress.toml";
+const RECOVERY_FILE: &str = "recovery.toml";
 
 #[derive(Debug, Default, Deserialize, Serialize)]
 pub struct PersistedState {
@@ -71,6 +72,12 @@ pub struct InProgressUpdate {
     /// `None` in a record from an older daemon, which cannot be compared.
     #[serde(default)]
     pub watched_versions: Option<RestartRelevantVersions>,
+}
+
+/// The rollback that the user released: the update that it held may start.
+#[derive(Debug, Deserialize, Serialize)]
+struct RecoveryRecord {
+    released_recovery: SnapperNumber,
 }
 
 pub struct Store {
@@ -195,6 +202,22 @@ impl Store {
 
     pub async fn clear_in_progress(&self) -> io::Result<()> {
         remove_if_present(self.file(IN_PROGRESS_FILE)).await
+    }
+
+    pub async fn load_released_recovery(&self) -> Option<SnapperNumber> {
+        read_toml::<RecoveryRecord>(self.file(RECOVERY_FILE))
+            .await
+            .map(|record| record.released_recovery)
+    }
+
+    pub async fn save_released_recovery(&self, number: SnapperNumber) -> io::Result<()> {
+        self.write_toml(
+            RECOVERY_FILE,
+            &RecoveryRecord {
+                released_recovery: number,
+            },
+        )
+        .await
     }
 
     async fn write_toml(&self, name: &str, value: &impl Serialize) -> io::Result<()> {

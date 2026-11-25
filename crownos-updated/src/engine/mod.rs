@@ -12,6 +12,7 @@ mod preview;
 mod restart;
 mod restart_escalation;
 mod retire;
+mod rollback_hold;
 mod startup;
 mod state;
 

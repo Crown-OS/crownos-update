@@ -67,6 +67,7 @@ impl Engine {
                 .transition(|snapshot| resume_unfinished(snapshot, &unfinished, notes))
                 .await;
         }
+        engine.refresh_rolled_back().await;
         engine
     }
 }

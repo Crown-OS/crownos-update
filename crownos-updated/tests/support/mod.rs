@@ -23,7 +23,7 @@ type FixtureResult<T> = Result<T, Box<dyn std::error::Error>>;
 pub const RUNNING_KERNEL: &str = "6.12.1-test";
 const FINGERPRINT: &str = "AB12CD34AB12CD34AB12CD34AB12CD34AB12CD34";
 const WAIT_LIMIT: Duration = Duration::from_secs(20);
-const AUXILIARY_PREFIXES: [&str; 1] = ["systemd-inhibit"];
+const AUXILIARY_PREFIXES: [&str; 2] = ["systemd-inhibit", "crownos-replaced-roots"];
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// Writing an executable while another thread forks makes the exec fail
@@ -123,8 +123,8 @@ impl Fixture {
     }
 
     /// Lines the fake tools and the post-update script wrote, with the
-    /// fixture root shortened to `ROOT`. The lines of the sleep lock are
-    /// only in `events`.
+    /// fixture root shortened to `ROOT`. The lines of the sleep lock and of
+    /// the replaced-roots helper are only in `events`.
     pub fn commands(&self) -> Vec<String> {
         self.events()
             .into_iter()
@@ -445,6 +445,13 @@ fn write_tools(root: &Path) -> std::io::Result<()> {
              for argument; do case \"$argument\" in --*) shift ;; *) break ;; esac; done\n\
              \"$@\"\n\
              echo 'systemd-inhibit release' >> '{log}'\n"
+        ),
+    )?;
+    write_script(
+        &tools.join("crownos-replaced-roots"),
+        &format!(
+            "echo \"crownos-replaced-roots $*\" >> '{log}'\n\
+             if [ -e '{root_text}/fail/replaced-roots' ]; then echo 'cannot mount' >&2; exit 1; fi\n"
         ),
     )
 }

@@ -14,8 +14,9 @@ use crate::{
     pacman_conf::with_channel,
     process::stream,
     rollback::{
-        create_rollback_snapshot, delete_snapshot, keep_kernel, prune_rollback_snapshots,
-        remove_rollback_entry, rollback_snapshot_exists, write_rollback_entry,
+        create_rollback_snapshot, delete_snapshot, keep_kernel, prune_replaced_roots,
+        prune_rollback_snapshots, remove_rollback_entry, rollback_snapshot_exists,
+        write_rollback_entry,
     },
     utils::{
         atomic_write::write_atomically, boot_marker::BootMarker, sleep_inhibitor::SleepInhibitor,
@@ -87,11 +88,12 @@ impl Engine {
         self.continue_update(update).await
     }
 
-    /// The lock against sleep and
+    /// The choice to update ends a rollback hold. The lock against sleep and
     /// shutdown lasts until the apply returns, so a computer that goes to
     /// sleep cannot stop the update halfway.
     async fn start_apply(&self, phase: Phase, next: &NextRelease) -> Option<SleepInhibitor> {
         self.begin(phase).await;
+        self.release_rolled_back_hold().await;
         let why = format!("Installing CrownOS {}", next.version);
         match SleepInhibitor::hold(&self.paths, &why).await {
             Ok(inhibitor) => Some(inhibitor),
@@ -191,6 +193,9 @@ impl Engine {
         }
         if let Err(error) = prune_rollback_snapshots(&self.paths, number).await {
             tracing::warn!("cannot delete older rollback snapshots: {error:#}");
+        }
+        if let Err(error) = prune_replaced_roots(&self.paths).await {
+            tracing::warn!("cannot delete the roots that earlier rollbacks replaced: {error:#}");
         }
         Ok(Rollback {
             snapshot: number,

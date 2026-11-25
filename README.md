@@ -9,7 +9,7 @@ snapshot and keeps the current kernel, so you can go back from the boot menu.
 | Crate | Kind | Purpose |
 |---|---|---|
 | `update-manifest` | library | Release versions, the signed `manifest.toml`, the release chain and the channel rules. The `fetch` feature adds the download and the signature check against the pacman keyring. |
-| `update-proto` | library | The `crownos-ipc` contract: `state`, `check`, `download`, `apply`, `restart`, the `StateChanged` and `Progress` events, and the `Snapshot` types. `Snapshot.rolled_back` is always empty for now. |
+| `update-proto` | library | The `crownos-ipc` contract: `state`, `check`, `download`, `apply`, `restart`, the `StateChanged` and `Progress` events, and the `Snapshot` types. `Snapshot.rolled_back` tells that the system runs a rolled-back root and holds the failed release. |
 | `update-client` | library | `UpdateClient` for apps such as Settings: connect, call the verbs and read the events in order. |
 | `crownos-updated` | binary | The root daemon. It runs each step and keeps the state. |
 | `crownos-update-notify` | binary | A user service. It shows one notification for each new release. A click opens Settings on System Updates. |
@@ -54,6 +54,28 @@ the error code `UNKNOWN_METHOD` (1) and does not read wrong bytes.
 is replaced when the computer restarts. `crownos-update-notify` stays quiet in
 this case and tries again later. The test `the_wire_bytes_of_a_snapshot_do_not_change`
 holds the bytes of a sample snapshot. Change the alias name when it fails.
+
+### The rollback hold
+
+After a rollback, the failed release is still the next release, and Settings
+would offer it again at once. The daemon fills `Snapshot.rolled_back` so that
+Settings asks before it tries that release again. The hold has no effect on the
+check or the download, and `apply` stays allowed.
+
+- The running root is a copy of a rollback when `/proc/self/mountinfo` shows the
+  root subvolume `/@snapshots/<M>/snapshot` and `/.snapshots/<M>/info.xml` has
+  the userdata `crownos-recovered-from=<N>` or the description "Recovered from
+  snapshot <N>". `<N>` is the snapshot that the rollback restored.
+- The failed release is the `crownos-rollback` userdata of snapshot `<N>` in
+  `snapper --jsonout list`. When snapper cannot tell, it is the next release.
+- The hold applies when the system runs such a copy, `recovery.toml` does not
+  name `<N>`, the installed release is older than the failed release and the
+  failed release is the next release. `RolledBack.restored` is the installed release.
+- `apply` writes `released_recovery = <N>` to `recovery.toml` and clears
+  `rolled_back`. The hold does not return after a restart of the daemon.
+- A new apply runs `crownos-replaced-roots prune --keep 0` after it deletes the
+  older rollback snapshots. This deletes the roots that earlier rollbacks
+  replaced. A missing helper or a failure only writes a warning.
 
 ## The update steps
 
@@ -141,6 +163,7 @@ The daemon keeps its state in `/var/lib/crownos/update/`:
 | `next-notes.md` | The release notes of the next release. |
 | `db/` | The private pacman database path of the download. |
 | `in-progress.toml` | Written before the pacman upgrade and after each later step: the two releases, the largest restart so far, the rollback snapshot, the `watched_versions` and the last completed step. The daemon removes it when the update is complete. While it is there, only `apply` is allowed. |
+| `recovery.toml` | `released_recovery`: the snapshot number of the rollback that the user released. |
 | `applied.toml` | Written after a successful update. It stays until the restart. |
 
 An example `state.toml` after a failed post-update script:

@@ -78,6 +78,7 @@ impl Engine {
             snapshot.phase = Phase::Idle;
         })
         .await;
+        self.refresh_rolled_back().await;
         Ok(())
     }
 
