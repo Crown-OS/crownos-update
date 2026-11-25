@@ -5,7 +5,7 @@ use std::{process::Stdio, time::Duration};
 use anyhow::{Context, bail};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
-    process::{Child, ChildStderr, ChildStdin, Command},
+    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command},
     time::timeout,
 };
 
@@ -18,9 +18,12 @@ const ERROR_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The lock ends when `systemd-inhibit` exits. It exits when `cat` reads the
 /// end of its input, so closing the input releases the lock, also when the
-/// daemon dies.
+/// daemon dies. The output pipes stay open as long as the lock: a write to a
+/// closed pipe would end `systemd-inhibit` without a message.
 pub struct SleepInhibitor {
     _input: ChildStdin,
+    _output: BufReader<ChildStdout>,
+    _errors: ChildStderr,
     _holder: Child,
 }
 
@@ -54,12 +57,9 @@ impl SleepInhibitor {
         ) else {
             bail!("systemd-inhibit has no pipes");
         };
+        let mut output = BufReader::new(output);
         let mut first_line = String::new();
-        let lock_taken = timeout(
-            LOCK_TIMEOUT,
-            BufReader::new(output).read_line(&mut first_line),
-        )
-        .await;
+        let lock_taken = timeout(LOCK_TIMEOUT, output.read_line(&mut first_line)).await;
         if !matches!(lock_taken, Ok(Ok(bytes)) if bytes > 0) {
             if let Err(error) = holder.start_kill() {
                 tracing::warn!("cannot stop systemd-inhibit: {error}");
@@ -71,6 +71,8 @@ impl SleepInhibitor {
         }
         Ok(Self {
             _input: input,
+            _output: output,
+            _errors: errors,
             _holder: holder,
         })
     }

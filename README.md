@@ -56,9 +56,12 @@ holds the bytes of a sample snapshot. Change the alias name when it fails.
   `cat` ends and the lock is gone. When the lock cannot be taken, the daemon
   writes a line with the first line of the error output of `systemd-inhibit` to the
   log tail and the update continues.
-- Test the exact `systemd-inhibit` argv as root in a virtual machine before a
-  release. A run as a normal user once crashed `systemd-logind` (systemd 262)
-  and left a record in `/run/systemd/inhibit`. Never run it on a development computer.
+- On systemd 262-1, `systemd-logind` crashed once when this argv took the lock
+  as a normal user, and it left a record in `/run/systemd/inhibit`. That argv
+  included `handle-reboot-key`. The cause is not known. The daemon does not
+  block `handle-reboot-key` as a precaution; the `shutdown` block still covers
+  reboot requests. Test the exact `systemd-inhibit` argv as root in a virtual
+  machine before a release. Never run it on a development computer.
 
 ### The rollback hold
 
