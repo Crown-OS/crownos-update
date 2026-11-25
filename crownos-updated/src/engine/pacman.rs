@@ -6,6 +6,8 @@ use update_manifest::PackageName;
 use update_proto::Phase;
 
 use super::Engine;
+use tokio::task::spawn_blocking;
+
 use crate::{process::stream, utils::private_dbpath::prepare_private_dbpath};
 
 const NO_LOG_FILE: &str = "/dev/null";
@@ -30,8 +32,8 @@ impl Transaction {
     }
 }
 
-/// The arguments of one pacman run. The operation stays first: the test
-/// fixture and the process list name a run by it.
+/// The arguments of one pacman run. The operation comes first, so a person
+/// who reads the process list sees at once what pacman does.
 pub(super) fn pacman_arguments(
     transaction: Transaction,
     override_conf: &Path,
@@ -71,14 +73,17 @@ pub(super) fn pacman_arguments(
 impl Engine {
     /// A pacman command against the override configuration. New packages join
     /// the system upgrade after `--`, so no name reads as an option.
-    pub(super) fn pacman_command(
+    pub(super) async fn pacman_command(
         &self,
         transaction: Transaction,
         new_packages: &[PackageName],
     ) -> anyhow::Result<Command> {
         let paths = &self.paths;
         if transaction.uses_private_dbpath() {
-            prepare_private_dbpath(&paths.system_dbpath, &paths.private_dbpath)
+            let (system, private) = (paths.system_dbpath.clone(), paths.private_dbpath.clone());
+            spawn_blocking(move || prepare_private_dbpath(&system, &private))
+                .await
+                .context("the database preparation stopped")?
                 .with_context(|| format!("cannot prepare {}", paths.private_dbpath.display()))?;
         }
         let mut command = Command::new(&paths.tools.pacman);
@@ -97,7 +102,7 @@ impl Engine {
         new_packages: &[PackageName],
         phase: Phase,
     ) -> anyhow::Result<()> {
-        let mut command = self.pacman_command(transaction, new_packages)?;
+        let mut command = self.pacman_command(transaction, new_packages).await?;
         stream(&mut command, |line| self.published.line(phase, line)).await
     }
 }

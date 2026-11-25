@@ -1,3 +1,4 @@
+use crate::utils::pacman_lock::LOCK_FILE_NAME;
 use std::{
     fs::{self, DirBuilder, Permissions},
     io,
@@ -7,7 +8,6 @@ use std::{
 
 const DIRECTORY_MODE: u32 = 0o755;
 const LOCAL_DATABASE: &str = "local";
-const LOCK_FILE: &str = "db.lck";
 
 /// Makes `private` a pacman database path that shares the installed-package
 /// records of `system` and keeps its own sync databases and lock. A download
@@ -21,7 +21,7 @@ pub fn prepare_private_dbpath(system: &Path, private: &Path) -> io::Result<()> {
         .create(private)?;
     fs::set_permissions(private, Permissions::from_mode(DIRECTORY_MODE))?;
     link_local_database(&system.join(LOCAL_DATABASE), &private.join(LOCAL_DATABASE))?;
-    remove_stale_lock(&private.join(LOCK_FILE))
+    remove_stale_lock(&private.join(LOCK_FILE_NAME))
 }
 
 fn link_local_database(target: &Path, link: &Path) -> io::Result<()> {

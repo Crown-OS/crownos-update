@@ -81,11 +81,8 @@ impl Engine {
 
     /// Runs verbs until every sender is gone. The verb that runs when the
     /// senders go away finishes first; verbs still queued then are dropped.
-    pub async fn run(self, mut verbs: mpsc::UnboundedReceiver<Verb>) {
-        let mut schedule = interval_at(
-            Instant::now() + self.paths.first_check_delay,
-            CHECK_INTERVAL,
-        );
+    pub async fn run(self, mut verbs: mpsc::UnboundedReceiver<Verb>, first_check_delay: Duration) {
+        let mut schedule = interval_at(Instant::now() + first_check_delay, CHECK_INTERVAL);
         schedule.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             let (verb, trigger) = tokio::select! {
@@ -304,7 +301,7 @@ mod tests {
         let (sender, verbs) = mpsc::unbounded_channel();
         sender.send(Verb::Check)?;
         drop(sender);
-        engine.run(verbs).await;
+        engine.run(verbs, CHECK_INTERVAL).await;
         assert_eq!(published.borrow().failure, None);
         Ok(())
     }

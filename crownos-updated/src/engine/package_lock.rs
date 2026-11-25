@@ -7,7 +7,7 @@ use super::{
 };
 use update_proto::ApplyStep;
 
-const LOCK_FILE: &str = "db.lck";
+use crate::utils::pacman_lock::LOCK_FILE_NAME;
 
 impl Engine {
     /// pacman keeps its lock until the user's package manager ends. Failing
@@ -18,7 +18,7 @@ impl Engine {
         &self,
         resumed: Option<&InProgressUpdate>,
     ) -> Result<(), StepFailure> {
-        let lock = self.paths.system_dbpath.join(LOCK_FILE);
+        let lock = self.paths.system_dbpath.join(LOCK_FILE_NAME);
         if !fs::try_exists(&lock).await.unwrap_or(false) {
             return Ok(());
         }

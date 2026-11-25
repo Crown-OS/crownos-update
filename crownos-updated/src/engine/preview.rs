@@ -26,7 +26,9 @@ impl Engine {
         &self,
         new_packages: &[PackageName],
     ) -> anyhow::Result<Vec<PackageName>> {
-        let mut command = self.pacman_command(Transaction::Preview, new_packages)?;
+        let mut command = self
+            .pacman_command(Transaction::Preview, new_packages)
+            .await?;
         let listing = capture(command.env("LC_ALL", "C")).await?;
         Ok(package_names(&listing))
     }

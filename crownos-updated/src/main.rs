@@ -22,7 +22,7 @@ use tracing_subscriber::EnvFilter;
 
 use engine::Engine;
 use paths::Paths;
-use utils::socket_dir::ensure_socket_directory;
+use utils::{first_check_delay::first_check_delay, socket_dir::ensure_socket_directory};
 
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -54,7 +54,7 @@ async fn run(paths: Arc<Paths>) -> anyhow::Result<()> {
     let snapshot = engine.subscribe();
     let server = ipc::bind(&paths)?;
     tracing::info!("serving in {}", paths.socket_directory.display());
-    let mut running = pin!(engine.run(queued_verbs));
+    let mut running = pin!(engine.run(queued_verbs, first_check_delay()));
     let served = tokio::select! {
         () = &mut running => bail!("the update engine stopped"),
         served = ipc::serve(server, paths, snapshot, verbs, outbox) => served,
