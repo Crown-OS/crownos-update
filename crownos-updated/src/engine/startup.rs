@@ -96,6 +96,7 @@ fn resume_unfinished(
                 notes,
                 new_packages: unfinished.new_packages.clone(),
                 download: DownloadStatus::Complete,
+                needed_restart: None,
             });
         }
     }

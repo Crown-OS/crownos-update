@@ -2,7 +2,10 @@ use serde::{Deserialize, Serialize};
 
 /// What a release needs after its packages are installed, from
 /// `releases/<version>/release.toml` in crownos-iso.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
+/// Ordered by how much it interrupts the user: a bigger kind includes the smaller ones.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum RestartKind {
     Session,
@@ -29,6 +32,16 @@ mod tests {
     #[derive(Deserialize)]
     struct Release {
         restart: RestartKind,
+    }
+
+    #[test]
+    fn a_bigger_restart_includes_the_smaller_ones() {
+        assert!(RestartKind::Session < RestartKind::SoftReboot);
+        assert!(RestartKind::SoftReboot < RestartKind::Reboot);
+        assert_eq!(
+            RestartKind::Session.max(RestartKind::Reboot),
+            RestartKind::Reboot
+        );
     }
 
     #[test]

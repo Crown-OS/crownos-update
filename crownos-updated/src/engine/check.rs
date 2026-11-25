@@ -101,6 +101,7 @@ impl Engine {
             notes: found.notes.clone(),
             new_packages: self.new_packages(manifest).await?,
             download: DownloadStatus::Pending,
+            needed_restart: None,
         })
     }
 

@@ -53,6 +53,7 @@ mod tests {
             notes: None,
             new_packages: Vec::new(),
             download,
+            needed_restart: None,
         })
     }
 

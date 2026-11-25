@@ -4,7 +4,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use update_manifest::{Channel, PackageName, ReleaseVersion, RestartKind};
+use update_manifest::{Channel, PackageName, ReleaseVersion, RestartKind, RestartNeed};
 
 /// Everything the daemon knows, as one value. `state()` returns it and
 /// `StateChanged` carries it after each transition.
@@ -19,6 +19,7 @@ pub struct Snapshot {
     pub failure: Option<Failure>,
     pub last_check: Option<UnixSeconds>,
     pub log_tail: Vec<String>,
+    pub rolled_back: Option<RolledBack>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +61,9 @@ pub struct NextRelease {
     pub notes: Option<String>,
     pub new_packages: Vec<PackageName>,
     pub download: DownloadStatus,
+    /// The restart that the preview of the download found. `None` when the
+    /// preview did not run, failed, or found nothing.
+    pub needed_restart: Option<RestartNeed>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +106,15 @@ pub struct Rollback {
     pub from: ReleaseVersion,
 }
 
+/// The system booted a rollback snapshot: `failed` did not work out and
+/// `restored` runs again, from `snapshot`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RolledBack {
+    pub failed: ReleaseVersion,
+    pub restored: ReleaseVersion,
+    pub snapshot: SnapperNumber,
+}
+
 /// The number snapper gave a snapshot of the root configuration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -123,6 +136,17 @@ impl ApplyStep {
             Self::PostUpdate => Some(Self::RecordApplied),
             Self::RecordApplied => None,
         }
+    }
+}
+
+impl NextRelease {
+    /// The restart the user must do after this release is installed: the
+    /// larger of the release's own and the one its packages need.
+    #[must_use]
+    pub fn restart_after_install(&self) -> RestartKind {
+        self.needed_restart
+            .as_ref()
+            .map_or(self.restart, |need| self.restart.max(need.kind))
     }
 }
 
@@ -164,8 +188,16 @@ mod tests {
                 notes: Some("## Highlights".into()),
                 new_packages: vec![PackageName::try_from("crowndock")?],
                 download: DownloadStatus::Complete,
+                needed_restart: Some(RestartNeed {
+                    kind: RestartKind::Reboot,
+                    packages: vec![PackageName::try_from("linux-cachyos")?],
+                }),
             }),
-            pending_restart: None,
+            pending_restart: Some(PendingRestart {
+                version: "0.4.0".parse()?,
+                from: "0.3.9".parse()?,
+                kind: RestartKind::Session,
+            }),
             in_progress: Some(InProgress {
                 from: "0.4.0".parse()?,
                 to: "0.4.1".parse()?,
@@ -181,6 +213,11 @@ mod tests {
             }),
             last_check: Some(UnixSeconds(1_763_600_000)),
             log_tail: vec!["(1/2) upgrading crownbar".into()],
+            rolled_back: Some(RolledBack {
+                failed: "0.4.1".parse()?,
+                restored: "0.4.0".parse()?,
+                snapshot: SnapperNumber(7),
+            }),
         })
     }
 
@@ -192,6 +229,29 @@ mod tests {
             crownos_ipc::postcard::from_bytes::<Snapshot>(&bytes)?,
             snapshot
         );
+        Ok(())
+    }
+
+    const GOLDEN_SNAPSHOT: &str = "0105302e342e30010676302e342e3003020105302e342e3101010d232320486967686c6967687473010963726f776e646f636b010102010d6c696e75782d63616368796f730105302e342e3005302e332e39000105302e342e3005302e342e310201030420706f73742d757064617465206578697465642077697468207374617475732031010705302e342e300180cdf9c806011828312f322920757067726164696e672063726f776e6261720105302e342e3105302e342e3007";
+
+    #[test]
+    fn the_wire_bytes_of_a_snapshot_do_not_change() -> Result<(), Box<dyn std::error::Error>> {
+        let bytes = crownos_ipc::postcard::to_stdvec(&failed_snapshot()?)?;
+        let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(hex, GOLDEN_SNAPSHOT);
+        Ok(())
+    }
+
+    #[test]
+    fn the_restart_after_install_is_the_larger_one() -> Result<(), Box<dyn std::error::Error>> {
+        let mut next = failed_snapshot()?.next.ok_or("no next release")?;
+        next.restart = RestartKind::Session;
+        assert_eq!(next.restart_after_install(), RestartKind::Reboot);
+        next.restart = RestartKind::Reboot;
+        next.needed_restart = None;
+        assert_eq!(next.restart_after_install(), RestartKind::Reboot);
+        next.restart = RestartKind::Session;
+        assert_eq!(next.restart_after_install(), RestartKind::Session);
         Ok(())
     }
 

@@ -5,7 +5,7 @@ use std::{io, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 use tokio::fs;
-use update_manifest::{PackageName, ReleaseManifest, ReleaseVersion, RestartKind};
+use update_manifest::{PackageName, ReleaseManifest, ReleaseVersion, RestartKind, RestartNeed};
 use update_proto::{
     ApplyStep, DownloadStatus, Failure, InProgress, NextRelease, PendingRestart, Rollback,
     Snapshot, UnixSeconds,
@@ -36,6 +36,8 @@ pub struct PersistedNext {
     pub restart: RestartKind,
     pub new_packages: Vec<PackageName>,
     pub download: DownloadStatus,
+    #[serde(default)]
+    pub needed_restart: Option<RestartNeed>,
 }
 
 /// Written only after the post-update script succeeded: the update is
@@ -77,6 +79,7 @@ impl PersistedState {
                 restart: next.restart,
                 new_packages: next.new_packages.clone(),
                 download: next.download,
+                needed_restart: next.needed_restart.clone(),
             }),
             failure: snapshot.failure.clone(),
         }
@@ -91,6 +94,7 @@ impl PersistedNext {
             notes,
             new_packages: self.new_packages,
             download: self.download,
+            needed_restart: self.needed_restart,
         }
     }
 }
@@ -236,6 +240,10 @@ mod tests {
                 notes: Some("notes".into()),
                 new_packages: vec![PackageName::try_from("crowndock")?],
                 download: DownloadStatus::Complete,
+                needed_restart: Some(RestartNeed {
+                    kind: RestartKind::Reboot,
+                    packages: vec![PackageName::try_from("linux-cachyos")?],
+                }),
             }),
             failure: Some(Failure {
                 step: FailedStep::Apply(ApplyStep::Install),
@@ -255,6 +263,10 @@ mod tests {
         let next = loaded.next.ok_or("no next")?.with_notes(None);
         assert_eq!(next.download, DownloadStatus::Complete);
         assert_eq!(next.new_packages.len(), 1);
+        assert_eq!(
+            next.needed_restart,
+            snapshot.next.and_then(|next| next.needed_restart)
+        );
         Ok(())
     }
 
@@ -303,6 +315,28 @@ mod tests {
         assert_eq!(store.load_in_progress().await, Some(update));
         store.clear_in_progress().await?;
         assert_eq!(store.load_in_progress().await, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_state_file_of_the_first_format_still_loads() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let directory = tempfile::tempdir()?;
+        let store = store(directory.path());
+        std::fs::create_dir_all(&store.directory)?;
+        std::fs::write(
+            store.file(STATE_FILE),
+            "last_check = 1795158726\n\n[next]\nversion = \"0.4.1\"\nrestart = \"soft-reboot\"\n\
+             new_packages = [\"crowndock\"]\ndownload = \"complete\"\n\n[failure]\n\
+             message = \"post-update failed\"\n\n[failure.step]\napply = \"post-update\"\n\n\
+             [failure.rollback]\nsnapshot = 7\nfrom = \"0.4.0\"\n",
+        )?;
+        let loaded = store.load_state().await;
+        assert_eq!(loaded.last_check, Some(UnixSeconds(1_795_158_726)));
+        assert!(loaded.failure.is_some());
+        let next = loaded.next.ok_or("the next release did not load")?;
+        assert_eq!(next.needed_restart, None);
+        assert_eq!(next.download, DownloadStatus::Complete);
         Ok(())
     }
 

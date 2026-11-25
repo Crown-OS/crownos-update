@@ -1,4 +1,4 @@
-use crownos_ipc::Error as IpcError;
+use crownos_ipc::{Error as IpcError, RemoteError};
 use thiserror::Error;
 use update_proto::{UNAUTHORIZED, WRONG_PHASE};
 
@@ -10,6 +10,10 @@ pub enum ClientError {
     NotAllowed,
     #[error("{0}")]
     WrongPhase(String),
+    /// The running update service speaks an older protocol revision. It is
+    /// replaced when the computer restarts.
+    #[error("restart the computer to finish the update")]
+    RestartRequired,
     #[error("the update service failed")]
     Ipc(#[source] IpcError),
 }
@@ -18,6 +22,9 @@ impl From<IpcError> for ClientError {
     fn from(error: IpcError) -> Self {
         match error {
             IpcError::Remote(refusal) if refusal.code == UNAUTHORIZED => Self::NotAllowed,
+            IpcError::Remote(refusal) if refusal.code == RemoteError::UNKNOWN_METHOD => {
+                Self::RestartRequired
+            }
             IpcError::Remote(refusal) if refusal.code == WRONG_PHASE => {
                 Self::WrongPhase(refusal.message)
             }
@@ -32,8 +39,6 @@ impl From<IpcError> for ClientError {
 
 #[cfg(test)]
 mod tests {
-    use crownos_ipc::RemoteError;
-
     use super::*;
 
     #[test]
@@ -43,6 +48,10 @@ mod tests {
         assert!(
             matches!(refused(WRONG_PHASE), ClientError::WrongPhase(message) if message == "why")
         );
+        assert!(matches!(
+            refused(RemoteError::UNKNOWN_METHOD),
+            ClientError::RestartRequired
+        ));
         assert!(matches!(refused(RemoteError::LIMIT), ClientError::Ipc(_)));
         assert!(matches!(
             ClientError::from(IpcError::Disconnected),

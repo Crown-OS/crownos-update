@@ -83,6 +83,7 @@ mod tests {
                 notes: None,
                 new_packages: Vec::new(),
                 download: DownloadStatus::Pending,
+                needed_restart: None,
             }),
             ..Snapshot::default()
         })

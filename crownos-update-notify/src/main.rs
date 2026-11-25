@@ -48,8 +48,13 @@ impl Announcer {
             match UpdateClient::connect().await {
                 Ok(mut client) => {
                     retry = FIRST_RETRY;
-                    if let Err(error) = self.follow(&mut client).await {
-                        tracing::info!("lost crownos-updated: {error}");
+                    match self.follow(&mut client).await {
+                        Ok(()) => {}
+                        Err(ClientError::RestartRequired) => {
+                            tracing::debug!("crownos-updated is older than this program");
+                            retry = LONGEST_RETRY;
+                        }
+                        Err(error) => tracing::info!("lost crownos-updated: {error}"),
                     }
                 }
                 Err(error) => tracing::debug!("crownos-updated is not reachable: {error}"),

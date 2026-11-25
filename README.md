@@ -22,6 +22,15 @@ members of `wheel` can call `check`, `download`, `apply` and `restart`. Other
 users get the error code `UNAUTHORIZED`. A verb that does not fit the current
 state gets `WRONG_PHASE` (100), with a sentence that tells why.
 
+`crownos-ipc` hashes the written signature of each call. The `Snapshot` type
+travels as `SnapshotV2`. When the wire format of the snapshot changes, the
+alias gets a new name. A client that is newer than the running daemon then gets
+the error code `UNKNOWN_METHOD` (1) and does not read wrong bytes.
+`UpdateClient` shows this as `ClientError::RestartRequired`: the daemon
+is replaced when the computer restarts. `crownos-update-notify` stays quiet in
+this case and tries again later. The test `the_wire_bytes_of_a_snapshot_do_not_change`
+holds the bytes of a sample snapshot. Change the alias name when it fails.
+
 ## The update steps
 
 1. **Check**: a stable install reads the `stable` manifest and takes the
