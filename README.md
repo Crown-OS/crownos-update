@@ -20,7 +20,31 @@ The daemon listens on `/run/crownos/crownos-updated.sock` with mode 0666.
 Every local user can read the state and receive the events. Only root and the
 members of `wheel` can call `check`, `download`, `apply` and `restart`. Other
 users get the error code `UNAUTHORIZED`. A verb that does not fit the current
-state gets `WRONG_PHASE` (100), with a sentence that tells why.
+state gets `WRONG_PHASE` (100), with a sentence that tells why. `apply` gets
+`POWER_REQUIRED` (101) when the battery is low and no charger is connected. The
+message is a sentence for the user, for example "The battery is at 18 %.
+Connect the charger, then update." `UpdateClient` shows it as
+`ClientError::PowerRequired`.
+
+### Power protection
+
+- The daemon looks at `/sys/class/power_supply` when it gets `apply`. External
+  power is any `Mains`, `USB` (also `USB_C`, `USB_PD`) or `Wireless` supply
+  that is not `scope=Device` and has `online` other than 0, or any system
+  battery with the status `Charging` or `Full`. A peripheral battery (mouse,
+  keyboard, `scope=Device`) does not count.
+- Without external power, the daemon takes the average `capacity` of the system
+  batteries. Below `MINIMUM_BATTERY_PERCENT` (30) it refuses `apply`, before it
+  runs a snapper command. A computer without a battery, and a battery that
+  cannot be read, never refuse.
+- From the start of an apply until it ends, the daemon holds a
+  `systemd-inhibit` lock (`sleep`, `shutdown`, `idle`, `handle-lid-switch`,
+  `handle-power-key`, `handle-suspend-key`, `handle-hibernate-key`,
+  `handle-reboot-key`, mode `block`). The lock is a child process that runs
+  `systemd-inhibit ... sh -c 'echo held; exec cat'` with a pipe as input. The
+  daemon waits for the line `held`. When the daemon drops the pipe, or dies,
+  `cat` ends and the lock is gone. When the lock cannot be taken, the daemon
+  writes a line to the log tail and the update continues.
 
 `crownos-ipc` hashes the written signature of each call. The `Snapshot` type
 travels as `SnapshotV2`. When the wire format of the snapshot changes, the
@@ -54,7 +78,8 @@ holds the bytes of a sample snapshot. Change the alias name when it fails.
    `update-manifest` (`restart_rules.rs`) and keeps the result as
    `needed_restart` of the next release. When this preview fails, the daemon
    writes a warning and keeps no `needed_restart`; the download is still complete.
-3. **Apply**: when `/var/lib/pacman/db.lck` exists, stop before the snapshot
+3. **Apply**: a low battery without a charger stops the apply (see Power
+   protection). When `/var/lib/pacman/db.lck` exists, stop before the snapshot
    with the message "Another program is installing packages. Wait until it
    stops, then try again." An update that already has its rollback keeps the
    rollback in the failure. Then make a snapper snapshot, keep the kernel pair, write the

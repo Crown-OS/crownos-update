@@ -17,7 +17,9 @@ use crate::{
         create_rollback_snapshot, delete_snapshot, keep_kernel, prune_rollback_snapshots,
         remove_rollback_entry, rollback_snapshot_exists, write_rollback_entry,
     },
-    utils::{atomic_write::write_atomically, boot_marker::BootMarker},
+    utils::{
+        atomic_write::write_atomically, boot_marker::BootMarker, sleep_inhibitor::SleepInhibitor,
+    },
 };
 
 const EXECUTABLE_BITS: u32 = 0o111;
@@ -54,16 +56,21 @@ impl Engine {
             .await;
         self.refuse_while_packages_are_installed(resumed.as_ref())
             .await?;
+        let _awake;
         let update = match resumed {
             Some(update) => {
-                self.begin(Phase::Applying(first_step_of(&update))).await;
+                _awake = self
+                    .start_apply(Phase::Applying(first_step_of(&update)), &next)
+                    .await;
                 update
             }
             None => {
                 let from = installed
                     .context("cannot tell which CrownOS release is installed")
                     .at(failed_at(ApplyStep::Snapshot))?;
-                self.begin(Phase::Applying(ApplyStep::Snapshot)).await;
+                _awake = self
+                    .start_apply(Phase::Applying(ApplyStep::Snapshot), &next)
+                    .await;
                 let rollback = self.prepare_rollback(&from, &next.version).await?;
                 InProgressUpdate {
                     from,
@@ -78,6 +85,22 @@ impl Engine {
             }
         };
         self.continue_update(update).await
+    }
+
+    /// The lock against sleep and
+    /// shutdown lasts until the apply returns, so a computer that goes to
+    /// sleep cannot stop the update halfway.
+    async fn start_apply(&self, phase: Phase, next: &NextRelease) -> Option<SleepInhibitor> {
+        self.begin(phase).await;
+        let why = format!("Installing CrownOS {}", next.version);
+        match SleepInhibitor::hold(&self.paths, &why).await {
+            Ok(inhibitor) => Some(inhibitor),
+            Err(error) => {
+                self.published
+                    .line(phase, &format!("Cannot keep the computer awake: {error:#}"));
+                None
+            }
+        }
     }
 
     /// The recorded unfinished update to `next`, else the rollback of a

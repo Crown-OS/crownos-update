@@ -1,6 +1,6 @@
 use crownos_ipc::{Error as IpcError, RemoteError};
 use thiserror::Error;
-use update_proto::{UNAUTHORIZED, WRONG_PHASE};
+use update_proto::{POWER_REQUIRED, UNAUTHORIZED, WRONG_PHASE};
 
 #[derive(Debug, Error)]
 pub enum ClientError {
@@ -10,6 +10,10 @@ pub enum ClientError {
     NotAllowed,
     #[error("{0}")]
     WrongPhase(String),
+    /// The battery is low and no charger is connected. The message names the
+    /// charge and tells the user what to do.
+    #[error("{0}")]
+    PowerRequired(String),
     /// The running update service speaks an older protocol revision. It is
     /// replaced when the computer restarts.
     #[error("restart the computer to finish the update")]
@@ -27,6 +31,9 @@ impl From<IpcError> for ClientError {
             }
             IpcError::Remote(refusal) if refusal.code == WRONG_PHASE => {
                 Self::WrongPhase(refusal.message)
+            }
+            IpcError::Remote(refusal) if refusal.code == POWER_REQUIRED => {
+                Self::PowerRequired(refusal.message)
             }
             IpcError::Io(_)
             | IpcError::Disconnected
@@ -48,6 +55,10 @@ mod tests {
         assert!(
             matches!(refused(WRONG_PHASE), ClientError::WrongPhase(message) if message == "why")
         );
+        assert!(matches!(
+            refused(POWER_REQUIRED),
+            ClientError::PowerRequired(message) if message == "why"
+        ));
         assert!(matches!(
             refused(RemoteError::UNKNOWN_METHOD),
             ClientError::RestartRequired

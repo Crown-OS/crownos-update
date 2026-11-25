@@ -18,6 +18,8 @@ pub const SOCKET_DIR: &str = "/run/crownos";
 pub const UNAUTHORIZED: u32 = RemoteError::UNAUTHORIZED;
 /// The verb does not fit the current phase, for example `apply` with no update.
 pub const WRONG_PHASE: u32 = 100;
+/// `apply` while the battery is low and no charger is connected.
+pub const POWER_REQUIRED: u32 = 101;
 
 /// The wire revision of [`Snapshot`]. `crownos-ipc` hashes the spelled
 /// signature, not the fields, so a new revision gets a new alias spelling:

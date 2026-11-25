@@ -29,6 +29,7 @@ pub struct Paths {
     pub private_dbpath: PathBuf,
     pub modules_directory: PathBuf,
     pub kernel_release: PathBuf,
+    pub power_supply: PathBuf,
     pub first_check_delay: Duration,
     pub os_release: PathBuf,
     pub pacman_conf: PathBuf,
@@ -52,6 +53,7 @@ pub struct Tools {
     pub snapper: PathBuf,
     pub systemctl: PathBuf,
     pub esp_kernel: PathBuf,
+    pub systemd_inhibit: PathBuf,
 }
 
 impl Paths {
@@ -82,6 +84,7 @@ impl Paths {
             private_dbpath: file("/var/lib/crownos/update/db"),
             modules_directory: file("/usr/lib/modules"),
             kernel_release: file("/proc/sys/kernel/osrelease"),
+            power_supply: file("/sys/class/power_supply"),
             first_check_delay: FIRST_CHECK_AFTER_START,
             os_release: file("/etc/os-release"),
             pacman_conf: file("/etc/pacman.conf"),
@@ -106,6 +109,7 @@ impl Paths {
                 snapper: tools.join("snapper"),
                 systemctl: tools.join("systemctl"),
                 esp_kernel: tools.join("crownos-esp-kernel"),
+                systemd_inhibit: tools.join("systemd-inhibit"),
             },
         }
     }
@@ -145,6 +149,7 @@ mod tests {
             paths.kernel_release,
             Path::new("/proc/sys/kernel/osrelease")
         );
+        assert_eq!(paths.power_supply, Path::new("/sys/class/power_supply"));
         assert_eq!(paths.first_check_delay, FIRST_CHECK_AFTER_START);
         assert_eq!(paths.keyring.gpg, Path::new("/usr/bin/gpg"));
         assert_eq!(

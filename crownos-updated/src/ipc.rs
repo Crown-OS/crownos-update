@@ -6,11 +6,12 @@ use crownos_ipc::{
     adapter::tokio::serve_with_outbox,
 };
 use tokio::sync::{mpsc, watch};
-use update_proto::{Snapshot, UNAUTHORIZED, Verb, WRONG_PHASE, updated};
+use update_proto::{POWER_REQUIRED, Snapshot, UNAUTHORIZED, Verb, WRONG_PHASE, updated};
 
 use crate::{
     auth::{Access, access_of},
     paths::Paths,
+    utils::power_supply::power_refusal,
 };
 
 /// Every local user can connect, so each one gets little room.
@@ -48,6 +49,11 @@ impl Dispatcher {
         }
         if let Some(reason) = self.snapshot.borrow().refusal(verb) {
             return Err(RemoteError::new(WRONG_PHASE, reason));
+        }
+        if verb == Verb::Apply
+            && let Some(reason) = power_refusal(&self.paths.power_supply)
+        {
+            return Err(RemoteError::new(POWER_REQUIRED, reason));
         }
         self.verbs
             .send(verb)

@@ -23,6 +23,7 @@ type FixtureResult<T> = Result<T, Box<dyn std::error::Error>>;
 pub const RUNNING_KERNEL: &str = "6.12.1-test";
 const FINGERPRINT: &str = "AB12CD34AB12CD34AB12CD34AB12CD34AB12CD34";
 const WAIT_LIMIT: Duration = Duration::from_secs(20);
+const AUXILIARY_PREFIXES: [&str; 1] = ["systemd-inhibit"];
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// Writing an executable while another thread forks makes the exec fail
@@ -54,6 +55,7 @@ pub struct Options<'a> {
 pub struct Fixture {
     _directory: tempfile::TempDir,
     pub root: PathBuf,
+    first_check_seconds: Option<u64>,
     daemon: Child,
 }
 
@@ -94,27 +96,19 @@ impl Fixture {
         write_root(&root, options)?;
         write_repository(&root, options)?;
         write_tools(&root)?;
-        let mut daemon = Command::new(env!("CARGO_BIN_EXE_crownos-updated"));
-        if let Some(seconds) = options.first_check_seconds {
-            daemon.env("CROWNOS_UPDATE_FIRST_CHECK_SECONDS", seconds.to_string());
-        }
-        let daemon = daemon
-            .env("CROWNOS_UPDATE_ROOT", &root)
-            .env("CROWNOS_UPDATE_TOOLS", root.join("tools"))
-            .env(
-                "CROWNOS_REPOSITORY_URL",
-                format!("file://{}", root.join("repo").display()),
-            )
-            .env("RUST_LOG", "debug")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(fs::File::create(root.join("daemon.log"))?)
-            .spawn()?;
+        let daemon = spawn_daemon(&root, options.first_check_seconds)?;
         Ok(Self {
             _directory: directory,
             root,
+            first_check_seconds: options.first_check_seconds,
             daemon,
         })
+    }
+
+    /// Starts a new daemon on the same root. Stop the old one first.
+    pub fn restart(&mut self) -> FixtureResult<()> {
+        self.daemon = spawn_daemon(&self.root, self.first_check_seconds)?;
+        Ok(())
     }
 
     pub async fn connect(&self) -> FixtureResult<UpdateClient> {
@@ -129,8 +123,21 @@ impl Fixture {
     }
 
     /// Lines the fake tools and the post-update script wrote, with the
-    /// fixture root shortened to `ROOT`.
+    /// fixture root shortened to `ROOT`. The lines of the sleep lock are
+    /// only in `events`.
     pub fn commands(&self) -> Vec<String> {
+        self.events()
+            .into_iter()
+            .filter(|line| {
+                !AUXILIARY_PREFIXES
+                    .iter()
+                    .any(|prefix| line.starts_with(prefix))
+            })
+            .collect()
+    }
+
+    /// Every line of the log, in the order the tools wrote it.
+    pub fn events(&self) -> Vec<String> {
         let root = self.root.display().to_string();
         fs::read_to_string(self.root.join("commands.log"))
             .unwrap_or_default()
@@ -194,6 +201,30 @@ impl Drop for Fixture {
         let _ = self.daemon.kill();
         let _ = self.daemon.wait();
     }
+}
+
+fn spawn_daemon(root: &Path, first_check_seconds: Option<u64>) -> FixtureResult<Child> {
+    let mut daemon = Command::new(env!("CARGO_BIN_EXE_crownos-updated"));
+    if let Some(seconds) = first_check_seconds {
+        daemon.env("CROWNOS_UPDATE_FIRST_CHECK_SECONDS", seconds.to_string());
+    }
+    Ok(daemon
+        .env("CROWNOS_UPDATE_ROOT", root)
+        .env("CROWNOS_UPDATE_TOOLS", root.join("tools"))
+        .env(
+            "CROWNOS_REPOSITORY_URL",
+            format!("file://{}", root.join("repo").display()),
+        )
+        .env("RUST_LOG", "debug")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(
+            fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(root.join("daemon.log"))?,
+        )
+        .spawn()?)
 }
 
 /// Polls the state until `done` holds.
@@ -404,6 +435,16 @@ fn write_tools(root: &Path) -> std::io::Result<()> {
             "echo \"systemctl $*\" >> '{log}'\n\
              if [ \"$1\" = show ]; then echo 0; fi\n\
              if [ \"$1\" = preset ] && [ -e '{root_text}/fail/preset' ]; then echo 'Failed to preset unit' >&2; exit 1; fi\n"
+        ),
+    )?;
+    write_script(
+        &tools.join("systemd-inhibit"),
+        &format!(
+            "if [ -e '{root_text}/fail/inhibit' ]; then echo 'no bus' >&2; exit 1; fi\n\
+             echo \"systemd-inhibit hold $*\" >> '{log}'\n\
+             for argument; do case \"$argument\" in --*) shift ;; *) break ;; esac; done\n\
+             \"$@\"\n\
+             echo 'systemd-inhibit release' >> '{log}'\n"
         ),
     )
 }
