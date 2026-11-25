@@ -407,6 +407,7 @@ fn write_tools(root: &Path) -> std::io::Result<()> {
                grep '^Server' '{root_text}/etc/pacman.conf' | sed 's/^/pacman sees /' >> '{log}'\n\
                if [ -e '{root_text}/fail/install' ]; then echo 'error: failed to commit transaction' >&2; exit 1; fi\n\
                if [ -e '{root_text}/fail/slow-install' ]; then sleep 1; fi\n\
+               if [ -e '{root_text}/fail/install-late' ]; then cp '{root_text}/versions-after' '{root_text}/versions'; echo 'error: failed to commit transaction' >&2; exit 1; fi\n\
                if [ -e '{root_text}/versions-after' ]; then cp '{root_text}/versions-after' '{root_text}/versions'; fi\n\
                echo '(1/2) upgrading crownbar'; echo '(2/2) installing crowndock' ;;\n\
              esac\n"

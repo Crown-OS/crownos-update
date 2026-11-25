@@ -839,3 +839,64 @@ async fn a_scheduled_check_downloads_again_and_refreshes_the_restart() -> TestRe
     assert!(snapshot.failure.is_none());
     Ok(())
 }
+
+#[tokio::test]
+async fn a_scheduled_download_whose_preview_fails_keeps_the_restart() -> TestResult {
+    let fixture = Fixture::start(&Options {
+        first_check_seconds: Some(1),
+        files: &[
+            (
+                "var/lib/crownos/update/state.toml",
+                DOWNLOADED_WITH_A_KERNEL,
+            ),
+            ("fail/preview", ""),
+        ],
+        ..Options::chain()
+    })?;
+    let mut client = fixture.connect().await?;
+    wait_for(&mut client, |_| {
+        fixture.daemon_log().contains("cannot preview the update")
+    })
+    .await?;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let snapshot = wait_for(&mut client, |snapshot| snapshot.is_idle()).await?;
+    let next = snapshot.next.ok_or("no next release")?;
+    assert_eq!(next.download, DownloadStatus::Complete);
+    assert_eq!(
+        next.needed_restart.map(|need| need.kind),
+        Some(RestartKind::Reboot)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_retry_after_a_late_failed_install_still_compares_the_original_versions() -> TestResult {
+    let fixture = Fixture::start(&session_release_options(&[
+        ("versions", "nvidia-utils 570.1-1\n"),
+        ("versions-after", "nvidia-utils 575.2-1\n"),
+    ]))?;
+    fixture.fail("install-late")?;
+    let mut client = fixture.connect().await?;
+    client.check().await?;
+    wait_for(&mut client, |snapshot| {
+        snapshot.is_idle()
+            && snapshot
+                .next
+                .as_ref()
+                .is_some_and(|next| next.download == DownloadStatus::Complete)
+    })
+    .await?;
+    client.apply().await?;
+    let failure = wait_for_the_end(&mut client, None)
+        .await?
+        .failure
+        .ok_or("no failure")?;
+    assert_eq!(failure.step, FailedStep::Apply(ApplyStep::Install));
+
+    fixture.repair("install-late")?;
+    client.apply().await?;
+    let finished = wait_for_the_end(&mut client, Some(&failure)).await?;
+    assert!(finished.failure.is_none(), "{:?}", finished.failure);
+    assert_eq!(pending_kind(&finished), Some(RestartKind::Reboot));
+    Ok(())
+}

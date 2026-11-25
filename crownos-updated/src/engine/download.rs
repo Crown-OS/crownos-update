@@ -23,7 +23,9 @@ impl Engine {
         )
         .await
         .at(FailedStep::Download)?;
-        let needed_restart = self.preview_restart_need(&next.new_packages).await;
+        let needed_restart = self
+            .preview_restart_need(&next.new_packages, next.needed_restart.clone())
+            .await;
         self.transition(|snapshot| {
             if let Some(next) = &mut snapshot.next {
                 next.download = DownloadStatus::Complete;

@@ -30,7 +30,8 @@ Connect the charger, then update." `UpdateClient` shows it as
 travels as `SnapshotV2`. When the wire format of the snapshot changes, the
 alias gets a new name. A client that is newer than the running daemon then gets
 the error code `UNKNOWN_METHOD` (1) and does not read wrong bytes.
-`UpdateClient` shows this as `ClientError::RestartRequired`: the daemon
+`UpdateClient` shows this as `ClientError::RestartRequired`. The `state()` call is
+the probe that returns it against an old daemon; a subscribe alone succeeds without an error: the daemon
 is replaced when the computer restarts. `crownos-update-notify` stays quiet in
 this case and tries again later. The test `the_wire_bytes_of_a_snapshot_do_not_change`
 holds the bytes of a sample snapshot. Change the alias name when it fails.
@@ -107,7 +108,8 @@ check or the download, and `apply` stays allowed.
 3. **Apply**: a low battery without a charger stops the apply (see Power
    protection). When `/var/lib/pacman/db.lck` exists, stop before the snapshot
    with the message "Another program is installing packages. Wait until it
-   stops, then try again." An update that already has its rollback keeps the
+   stops, then try again. If no program is installing packages, remove
+   /var/lib/pacman/db.lck." An update that already has its rollback keeps the
    rollback in the failure. Then make a snapper snapshot, keep the kernel pair, write the
    rollback entry for rEFInd, run one `pacman -Syu`, point `/etc/pacman.conf`
    at the new release and run `/usr/lib/crownos/post-update` if the release
@@ -129,7 +131,7 @@ check or the download, and `apply` stays allowed.
    |---|---|
    | Reboot | `linux-cachyos*` (not `-headers`, `-dbg`, `-docs`), `linux`, `linux-lts`, `linux-zen`, `nvidia*`, `*-nvidia*` |
    | Soft reboot | `glibc`, `systemd`, `systemd-libs`, `dbus`, `dbus-broker`, `dbus-broker-units`, `crownos-update` |
-   | Session | all other packages |
+   | None | all other packages: they add no restart, and the `restart` of the release manifest applies |
 
    `linux-firmware*` never needs a restart.
 

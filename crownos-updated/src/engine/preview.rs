@@ -6,16 +6,18 @@ use crate::process::capture;
 impl Engine {
     /// The restart that the downloaded update needs, from the packages pacman
     /// would install. A preview that fails is not a failed download: the
-    /// check after the install still finds the restart.
+    /// check after the install still finds the restart, and an earlier
+    /// result for the same release (`previous`) stays.
     pub(super) async fn preview_restart_need(
         &self,
         new_packages: &[PackageName],
+        previous: Option<RestartNeed>,
     ) -> Option<RestartNeed> {
         match self.previewed_packages(new_packages).await {
             Ok(packages) => restart_need(&packages),
             Err(error) => {
                 tracing::warn!("cannot preview the update: {error:#}");
-                None
+                previous
             }
         }
     }
