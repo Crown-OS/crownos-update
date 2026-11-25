@@ -27,7 +27,7 @@ pub use manifest::{ManifestError, ReleaseManifest};
 pub use notes_file_name::{NotesFileName, NotesFileNameError};
 pub use package_name::{PackageName, PackageNameError};
 pub use restart::RestartKind;
-pub use restart_rules::RestartNeed;
+pub use restart_rules::{RestartNeed, restart_need, restart_needed_by};
 pub use version::{CommitId, ReleaseNumber, ReleaseVersion, TestingBuild, VersionError};
 
 #[cfg(feature = "fetch")]

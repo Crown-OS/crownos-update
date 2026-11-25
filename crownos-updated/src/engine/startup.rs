@@ -140,6 +140,7 @@ mod tests {
                 from: "0.4.0".parse()?,
             },
             completed,
+            watched_versions: None,
         })
     }
 

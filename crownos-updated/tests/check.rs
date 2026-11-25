@@ -53,6 +53,9 @@ async fn the_first_release_after_the_installed_one_is_offered_and_downloaded() -
             format!(
                 "pacman -Syuw --noconfirm {OVERRIDE_CONF} {PRIVATE_DATABASE} --needed -- crowndock"
             ),
+            format!(
+                "pacman -Sup --print-format %n --needed {OVERRIDE_CONF} {PRIVATE_DATABASE} -- crowndock"
+            ),
         ]
     );
     assert!(

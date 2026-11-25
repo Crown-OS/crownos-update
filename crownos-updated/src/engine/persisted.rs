@@ -13,7 +13,10 @@ use update_proto::{
 
 use crate::{
     paths::Paths,
-    utils::{atomic_write::write_atomically, boot_marker::BootMarker},
+    utils::{
+        atomic_write::write_atomically, boot_marker::BootMarker,
+        package_versions::RestartRelevantVersions,
+    },
 };
 
 const STATE_FILE: &str = "state.toml";
@@ -64,6 +67,10 @@ pub struct InProgressUpdate {
     pub retired_packages: Vec<PackageName>,
     pub rollback: Rollback,
     pub completed: ApplyStep,
+    /// The restart-relevant package versions from before the install.
+    /// `None` in a record from an older daemon, which cannot be compared.
+    #[serde(default)]
+    pub watched_versions: Option<RestartRelevantVersions>,
 }
 
 pub struct Store {
@@ -308,6 +315,9 @@ mod tests {
                 from: "0.4.0".parse()?,
             },
             completed: ApplyStep::Install,
+            watched_versions: Some(
+                [(PackageName::try_from("nvidia-utils")?, "570.1-2".to_owned())].into(),
+            ),
         };
         store.save_in_progress(&update).await?;
         let text = std::fs::read_to_string(store.file(IN_PROGRESS_FILE))?;
@@ -353,6 +363,7 @@ mod tests {
         )?;
         let update = store.load_in_progress().await.ok_or("no record")?;
         assert!(update.retired_packages.is_empty());
+        assert_eq!(update.watched_versions, None);
         Ok(())
     }
 

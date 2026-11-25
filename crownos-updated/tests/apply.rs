@@ -18,8 +18,16 @@ const ROLLBACK_ENTRY: &str = "efi/EFI/refind/crownos-rollback.conf";
 const NO_ROLLBACK_ENTRY: &str = "# Written by crownos-updated before each update.\n";
 const SOFT_REBOOTS_QUERY: &str = "systemctl show --property=SoftRebootsCount --value";
 
-fn upgrade_from_the_old_channel() -> Vec<String> {
-    before_install()[6..].to_vec()
+const PREVIEW: &str = "pacman -Sup --print-format %n --needed --config ROOT/run/crownos/update/pacman.conf \
+    --dbpath ROOT/var/lib/crownos/update/db --logfile /dev/null -- crowndock";
+const READ_VERSIONS: &str = "pacman -Q";
+
+fn upgrade() -> Vec<String> {
+    [
+        format!("pacman -Syu --noconfirm {OVERRIDE_CONF} --needed -- crowndock"),
+        "pacman sees Server = https://repo.crownos.org/v0.4.0/$arch".to_owned(),
+    ]
+    .into()
 }
 
 /// Waits until the apply ends in a pending restart or in a failure other
@@ -37,17 +45,19 @@ async fn wait_for_the_end(
 }
 
 fn before_install() -> Vec<String> {
-    [
+    let mut commands: Vec<String> = [
         "pacman -Qq".to_owned(),
         format!("pacman -Syuw --noconfirm {OVERRIDE_CONF} {PRIVATE_DATABASE} --needed -- crowndock"),
+        PREVIEW.to_owned(),
         "snapper --no-dbus -c root create --type single --print-number --description CrownOS 0.4.0 before update to 0.4.1 --userdata crownos-rollback=0.4.1".to_owned(),
         "crownos-esp-kernel keep".to_owned(),
         "snapper --no-dbus -c root --jsonout list".to_owned(),
         "snapper --no-dbus -c root delete 3".to_owned(),
-        format!("pacman -Syu --noconfirm {OVERRIDE_CONF} --needed -- crowndock"),
-        "pacman sees Server = https://repo.crownos.org/v0.4.0/$arch".to_owned(),
+        READ_VERSIONS.to_owned(),
     ]
-    .into()
+    .into();
+    commands.extend(upgrade());
+    commands
 }
 
 /// Checks, waits for the automatic download, applies and waits for the end.
@@ -81,12 +91,7 @@ async fn an_update_runs_every_step_in_order_and_restarts_as_asked() -> TestResul
         fixture.daemon_log()
     );
 
-    let mut expected = before_install();
-    expected.extend([
-        "post-update 0.4.0 0.4.1".to_owned(),
-        "systemctl show --property=SoftRebootsCount --value".to_owned(),
-    ]);
-    assert_eq!(fixture.commands(), expected);
+    assert_eq!(fixture.commands(), after_install(&[]));
     assert_eq!(fixture.read("efi/EFI/refind/crownos-rollback.conf"), STANZA);
     assert!(
         fixture
@@ -201,8 +206,8 @@ async fn a_retry_after_a_failed_install_reuses_the_rollback() -> TestResult {
     assert!(snapshot.failure.is_none(), "{:?}", snapshot.failure);
     assert!(snapshot.in_progress.is_none());
     let mut expected = before_install();
-    expected.extend(upgrade_from_the_old_channel());
-    expected.push(SOFT_REBOOTS_QUERY.to_owned());
+    expected.extend(upgrade());
+    expected.extend([READ_VERSIONS.to_owned(), SOFT_REBOOTS_QUERY.to_owned()]);
     assert_eq!(fixture.commands(), expected);
     assert!(!fixture.exists(ROLLBACK_ENTRY));
     assert!(fixture.exists(APPLIED_MARKER));
@@ -226,9 +231,12 @@ async fn a_retry_without_a_record_reuses_the_failed_rollback() -> TestResult {
     client.apply().await?;
     let snapshot = wait_for_the_end(&mut client, earlier.as_ref()).await?;
     assert!(snapshot.failure.is_none(), "{:?}", snapshot.failure);
-    let mut expected = vec!["snapper --no-dbus -c root --jsonout list".to_owned()];
-    expected.extend(upgrade_from_the_old_channel());
-    expected.push(SOFT_REBOOTS_QUERY.to_owned());
+    let mut expected = vec![
+        "snapper --no-dbus -c root --jsonout list".to_owned(),
+        READ_VERSIONS.to_owned(),
+    ];
+    expected.extend(upgrade());
+    expected.extend([READ_VERSIONS.to_owned(), SOFT_REBOOTS_QUERY.to_owned()]);
     assert_eq!(fixture.commands(), expected);
     assert_eq!(fixture.read(ROLLBACK_ENTRY), STANZA);
     Ok(())
@@ -332,8 +340,8 @@ async fn a_failed_kernel_copy_deletes_the_snapshot_before_pacman_runs() -> TestR
     assert_eq!(failure.step, FailedStep::Apply(ApplyStep::KeepKernel));
     assert!(failure.rollback.is_none());
     let commands = fixture.commands();
-    assert_eq!(commands.len(), 5, "{commands:?}");
-    assert_eq!(commands[2..4], before_install()[2..4]);
+    assert_eq!(commands.len(), 6, "{commands:?}");
+    assert_eq!(commands[3..5], before_install()[3..5]);
     assert_eq!(
         commands.last().map(String::as_str),
         Some("snapper --no-dbus -c root delete 7")
@@ -416,6 +424,7 @@ const NEW_UNIT_FILE: &str = "usr/lib/systemd/system/crownos-new.service";
 
 fn after_install(changes: &[&str]) -> Vec<String> {
     let mut expected = before_install();
+    expected.push(READ_VERSIONS.to_owned());
     expected.extend(changes.iter().map(|change| (*change).to_owned()));
     expected.extend([
         "post-update 0.4.0 0.4.1".to_owned(),
@@ -639,5 +648,194 @@ async fn a_held_pacman_lock_keeps_the_rollback_of_a_resumed_update() -> TestResu
     client.apply().await?;
     let snapshot = wait_for_the_end(&mut client, Some(&failure)).await?;
     assert!(snapshot.failure.is_none(), "{:?}", snapshot.failure);
+    Ok(())
+}
+
+const SESSION_RELEASE: Release<'static> = Release {
+    version: "0.4.1",
+    restart: "session",
+    releases: &["0.4.0", "0.4.1"],
+    packages: &["crownbar", "crowndock"],
+    retired: &[],
+};
+
+fn session_release_options<'a>(files: &'a [(&'a str, &'a str)]) -> Options<'a> {
+    Options {
+        next: Some(SESSION_RELEASE),
+        post_update_exit_status: Some(0),
+        files,
+        ..Options::chain()
+    }
+}
+
+async fn download_and_apply(
+    client: &mut UpdateClient,
+) -> Result<(Snapshot, Snapshot), Box<dyn std::error::Error>> {
+    client.check().await?;
+    let downloaded = wait_for(client, |snapshot| {
+        snapshot.is_idle()
+            && snapshot
+                .next
+                .as_ref()
+                .is_some_and(|next| next.download == DownloadStatus::Complete)
+    })
+    .await?;
+    client.apply().await?;
+    let finished = wait_for_the_end(client, None).await?;
+    Ok((downloaded, finished))
+}
+
+fn pending_kind(snapshot: &Snapshot) -> Option<RestartKind> {
+    snapshot
+        .pending_restart
+        .as_ref()
+        .map(|pending| pending.kind)
+}
+
+#[tokio::test]
+async fn a_session_release_becomes_a_reboot_when_the_preview_lists_a_kernel() -> TestResult {
+    let fixture = Fixture::start(&session_release_options(&[(
+        "preview",
+        "linux-cachyos\ncrowndock\nmesa\n",
+    )]))?;
+    let mut client = fixture.connect().await?;
+    let (downloaded, finished) = download_and_apply(&mut client).await?;
+    let need = downloaded
+        .next
+        .and_then(|next| next.needed_restart)
+        .ok_or("the preview found no restart")?;
+    assert_eq!(need.kind, RestartKind::Reboot);
+    assert_eq!(
+        need.packages
+            .iter()
+            .map(|name| name.as_str())
+            .collect::<Vec<_>>(),
+        ["linux-cachyos"]
+    );
+    assert_eq!(pending_kind(&finished), Some(RestartKind::Reboot));
+    assert!(
+        fixture
+            .read(APPLIED_MARKER)
+            .contains("restart = \"reboot\"")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_changed_driver_after_the_install_raises_the_restart() -> TestResult {
+    let fixture = Fixture::start(&session_release_options(&[
+        ("versions", "nvidia-utils 570.1-1\nglibc 2.40-1\n"),
+        ("versions-after", "nvidia-utils 575.2-1\nglibc 2.40-1\n"),
+    ]))?;
+    let mut client = fixture.connect().await?;
+    let (downloaded, finished) = download_and_apply(&mut client).await?;
+    assert_eq!(downloaded.next.and_then(|next| next.needed_restart), None);
+    assert_eq!(pending_kind(&finished), Some(RestartKind::Reboot));
+    Ok(())
+}
+
+#[tokio::test]
+async fn unchanged_versions_leave_a_session_release_a_session_restart() -> TestResult {
+    let fixture = Fixture::start(&session_release_options(&[
+        ("versions", "nvidia-utils 570.1-1\n"),
+        ("versions-after", "nvidia-utils 570.1-1\n"),
+    ]))?;
+    let mut client = fixture.connect().await?;
+    let (_downloaded, finished) = download_and_apply(&mut client).await?;
+    assert_eq!(pending_kind(&finished), Some(RestartKind::Session));
+    Ok(())
+}
+
+#[tokio::test]
+async fn missing_modules_of_the_running_kernel_need_a_reboot() -> TestResult {
+    let fixture = Fixture::start(&session_release_options(&[]))?;
+    std::fs::remove_dir(
+        fixture
+            .root
+            .join("usr/lib/modules")
+            .join(support::RUNNING_KERNEL),
+    )?;
+    let mut client = fixture.connect().await?;
+    let (_downloaded, finished) = download_and_apply(&mut client).await?;
+    assert_eq!(pending_kind(&finished), Some(RestartKind::Reboot));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_preview_does_not_fail_the_download() -> TestResult {
+    let fixture = Fixture::start(&session_release_options(&[
+        ("preview", "linux-cachyos\n"),
+        ("fail/preview", ""),
+    ]))?;
+    let mut client = fixture.connect().await?;
+    let (downloaded, finished) = download_and_apply(&mut client).await?;
+    assert_eq!(downloaded.next.and_then(|next| next.needed_restart), None);
+    assert!(finished.failure.is_none(), "{:?}", finished.failure);
+    assert_eq!(pending_kind(&finished), Some(RestartKind::Session));
+    Ok(())
+}
+
+const DOWNLOADED_WITH_A_KERNEL: &str = "last_check = 1\n\n[next]\nversion = \"0.4.1\"\n\
+    restart = \"session\"\nnew_packages = [\"crowndock\"]\ndownload = \"complete\"\n\n\
+    [next.needed_restart]\nkind = \"reboot\"\npackages = [\"linux-cachyos\"]\n";
+
+#[tokio::test]
+async fn a_scheduled_check_keeps_the_restart_when_the_new_download_fails() -> TestResult {
+    let fixture = Fixture::start(&Options {
+        first_check_seconds: Some(1),
+        files: &[
+            (
+                "var/lib/crownos/update/state.toml",
+                DOWNLOADED_WITH_A_KERNEL,
+            ),
+            ("fail/download", ""),
+        ],
+        ..Options::chain()
+    })?;
+    let mut client = fixture.connect().await?;
+    let snapshot = wait_for(&mut client, |snapshot| {
+        snapshot.is_idle() && fixture.daemon_log().contains("Download failed")
+    })
+    .await?;
+    assert!(snapshot.failure.is_none(), "{:?}", snapshot.failure);
+    assert!(snapshot.last_check.is_some_and(|time| time.0 > 1));
+    let next = snapshot.next.ok_or("no next release")?;
+    assert_eq!(next.download, DownloadStatus::Complete);
+    assert_eq!(
+        next.needed_restart.map(|need| need.kind),
+        Some(RestartKind::Reboot)
+    );
+    assert!(
+        !fixture
+            .commands()
+            .iter()
+            .any(|command| command.starts_with("pacman -Sup"))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_scheduled_check_downloads_again_and_refreshes_the_restart() -> TestResult {
+    let fixture = Fixture::start(&Options {
+        first_check_seconds: Some(1),
+        files: &[(
+            "var/lib/crownos/update/state.toml",
+            DOWNLOADED_WITH_A_KERNEL,
+        )],
+        ..Options::chain()
+    })?;
+    let mut client = fixture.connect().await?;
+    let snapshot = wait_for(&mut client, |snapshot| {
+        snapshot.is_idle()
+            && fixture
+                .commands()
+                .iter()
+                .any(|command| command.starts_with("pacman -Sup"))
+    })
+    .await?;
+    let next = snapshot.next.ok_or("no next release")?;
+    assert_eq!(next.download, DownloadStatus::Complete);
+    assert_eq!(next.needed_restart, None);
+    assert!(snapshot.failure.is_none());
     Ok(())
 }

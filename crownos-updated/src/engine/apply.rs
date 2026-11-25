@@ -68,11 +68,12 @@ impl Engine {
                 InProgressUpdate {
                     from,
                     to: next.version.clone(),
-                    restart: next.restart,
+                    restart: next.restart_after_install(),
                     new_packages: next.new_packages.clone(),
                     retired_packages: self.retired_packages_of(&next).await,
                     rollback,
                     completed: ApplyStep::KeepKernel,
+                    watched_versions: self.read_restart_relevant_versions().await,
                 }
             }
         };
@@ -115,11 +116,12 @@ impl Engine {
         Some(InProgressUpdate {
             from: rollback.from.clone(),
             to: next.version.clone(),
-            restart: next.restart,
+            restart: next.restart_after_install(),
             new_packages: next.new_packages.clone(),
             retired_packages: self.retired_packages_of(next).await,
             rollback,
             completed: ApplyStep::KeepKernel,
+            watched_versions: self.read_restart_relevant_versions().await,
         })
     }
 
@@ -186,6 +188,7 @@ impl Engine {
             self.install(&update)
                 .await
                 .recoverable_by(failed_at(ApplyStep::Install), &rollback)?;
+            update.restart = self.restart_found_after_install(&update).await;
             update.completed = ApplyStep::Install;
             self.record_progress(&update)
                 .await

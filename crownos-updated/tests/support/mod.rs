@@ -20,6 +20,7 @@ use update_client::proto::Snapshot;
 pub type TestResult = Result<(), Box<dyn std::error::Error>>;
 type FixtureResult<T> = Result<T, Box<dyn std::error::Error>>;
 
+pub const RUNNING_KERNEL: &str = "6.12.1-test";
 const FINGERPRINT: &str = "AB12CD34AB12CD34AB12CD34AB12CD34AB12CD34";
 const WAIT_LIMIT: Duration = Duration::from_secs(20);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -46,6 +47,8 @@ pub struct Options<'a> {
     pub administrator: bool,
     /// Files written under the root after the standard ones.
     pub files: &'a [(&'a str, &'a str)],
+    /// Seconds until the first scheduled check; `None` keeps the default.
+    pub first_check_seconds: Option<u64>,
 }
 
 pub struct Fixture {
@@ -76,6 +79,7 @@ impl Options<'_> {
             post_update_exit_status: None,
             administrator: true,
             files: &[],
+            first_check_seconds: None,
         }
     }
 }
@@ -90,7 +94,11 @@ impl Fixture {
         write_root(&root, options)?;
         write_repository(&root, options)?;
         write_tools(&root)?;
-        let daemon = Command::new(env!("CARGO_BIN_EXE_crownos-updated"))
+        let mut daemon = Command::new(env!("CARGO_BIN_EXE_crownos-updated"));
+        if let Some(seconds) = options.first_check_seconds {
+            daemon.env("CROWNOS_UPDATE_FIRST_CHECK_SECONDS", seconds.to_string());
+        }
+        let daemon = daemon
             .env("CROWNOS_UPDATE_ROOT", &root)
             .env("CROWNOS_UPDATE_TOOLS", root.join("tools"))
             .env(
@@ -260,6 +268,14 @@ fn write_root(root: &Path, options: &Options<'_>) -> FixtureResult<()> {
         &format!("{FINGERPRINT}:4:\n"),
     )?;
     write_file(root, "installed", &options.installed_packages.join("\n"))?;
+    write_file(root, "versions", "")?;
+    write_file(root, "preview", "")?;
+    write_file(
+        root,
+        "proc/sys/kernel/osrelease",
+        &format!("{RUNNING_KERNEL}\n"),
+    )?;
+    fs::create_dir_all(root.join("usr/lib/modules").join(RUNNING_KERNEL))?;
     write_file(
         root,
         "snapper-list.json",
@@ -346,14 +362,21 @@ fn write_tools(root: &Path) -> std::io::Result<()> {
             "echo \"pacman $*\" >> '{log}'\n\
              case \"$1\" in\n\
              -Qq) cat '{root_text}/installed' ;;\n\
-             -Q) exit 1 ;;\n\
+             -Q)\n\
+               if [ $# -gt 1 ]; then exit 1; fi\n\
+               cat '{root_text}/versions' ;;\n\
+             -Sup)\n\
+               if [ -e '{root_text}/fail/preview' ]; then echo 'error: cannot read databases' >&2; exit 1; fi\n\
+               cat '{root_text}/preview' ;;\n\
              -Syuw)\n\
+               if [ -e '{root_text}/fail/download' ]; then echo 'error: failed retrieving file' >&2; exit 1; fi\n\
                if [ -e '{root_text}/fail/slow-download' ]; then sleep 1; fi\n\
                echo 'downloading crowndock 100%' ;;\n\
              -Syu)\n\
                grep '^Server' '{root_text}/etc/pacman.conf' | sed 's/^/pacman sees /' >> '{log}'\n\
                if [ -e '{root_text}/fail/install' ]; then echo 'error: failed to commit transaction' >&2; exit 1; fi\n\
                if [ -e '{root_text}/fail/slow-install' ]; then sleep 1; fi\n\
+               if [ -e '{root_text}/versions-after' ]; then cp '{root_text}/versions-after' '{root_text}/versions'; fi\n\
                echo '(1/2) upgrading crownbar'; echo '(2/2) installing crowndock' ;;\n\
              esac\n"
         ),

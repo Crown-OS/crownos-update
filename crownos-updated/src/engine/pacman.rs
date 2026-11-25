@@ -12,7 +12,6 @@ const NO_LOG_FILE: &str = "/dev/null";
 
 /// The pacman operations that move the system to the next release.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub(super) enum Transaction {
     /// Downloads the packages into the shared cache. It uses a private
     /// database path, so it never takes the system lock and a running

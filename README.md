@@ -9,7 +9,7 @@ snapshot and keeps the current kernel, so you can go back from the boot menu.
 | Crate | Kind | Purpose |
 |---|---|---|
 | `update-manifest` | library | Release versions, the signed `manifest.toml`, the release chain and the channel rules. The `fetch` feature adds the download and the signature check against the pacman keyring. |
-| `update-proto` | library | The `crownos-ipc` contract: `state`, `check`, `download`, `apply`, `restart`, the `StateChanged` and `Progress` events, and the `Snapshot` types. |
+| `update-proto` | library | The `crownos-ipc` contract: `state`, `check`, `download`, `apply`, `restart`, the `StateChanged` and `Progress` events, and the `Snapshot` types. `Snapshot.rolled_back` is always empty for now. |
 | `update-client` | library | `UpdateClient` for apps such as Settings: connect, call the verbs and read the events in order. |
 | `crownos-updated` | binary | The root daemon. It runs each step and keeps the state. |
 | `crownos-update-notify` | binary | A user service. It shows one notification for each new release. A click opens Settings on System Updates. |
@@ -48,7 +48,12 @@ holds the bytes of a sample snapshot. Change the alias name when it fails.
    installed packages. The download does not take the lock of the system
    database and does not change the system database, so a package manager of
    the user can run at the same time. The daemon removes a private `db.lck` that
-   a killed download left behind.
+   a killed download left behind. After the download, `pacman -Sup
+   --print-format %n --needed` with `LC_ALL=C` lists the packages that the
+   upgrade installs. The daemon looks them up in the restart rules of
+   `update-manifest` (`restart_rules.rs`) and keeps the result as
+   `needed_restart` of the next release. When this preview fails, the daemon
+   writes a warning and keeps no `needed_restart`; the download is still complete.
 3. **Apply**: when `/var/lib/pacman/db.lck` exists, stop before the snapshot
    with the message "Another program is installing packages. Wait until it
    stops, then try again." An update that already has its rollback keeps the
@@ -59,12 +64,32 @@ holds the bytes of a sample snapshot. Change the alias name when it fails.
    it, the next apply uses the same snapshot and continues after the last
    completed step. It does not make a second snapshot.
 4. **Restart**: `systemctl reboot`, `systemctl soft-reboot` or a session
-   restart, as the release asks.
+   restart. The restart is the largest of three: the `restart` of the release
+   manifest, the `needed_restart` of the preview, and what the daemon finds after
+   the install. Before the pacman upgrade, the daemon records the versions of the
+   packages that the restart rules watch (`watched_versions`). After the upgrade,
+   a changed or new watched package raises the restart. A reboot is also needed
+   when `/usr/lib/modules/<running kernel release>` is gone. The restart never
+   gets smaller. When the version query fails after the install, the daemon writes
+   a warning and keeps the restart it has. A record from an older daemon has no
+   `watched_versions` and is not compared.
+
+   | Restart | Packages |
+   |---|---|
+   | Reboot | `linux-cachyos*` (not `-headers`, `-dbg`, `-docs`), `linux`, `linux-lts`, `linux-zen`, `nvidia*`, `*-nvidia*` |
+   | Soft reboot | `glibc`, `systemd`, `systemd-libs`, `dbus`, `dbus-broker`, `dbus-broker-units`, `crownos-update` |
+   | Session | all other packages |
+
+   `linux-firmware*` never needs a restart.
 
 The daemon checks 15 minutes after it starts and then every 24 hours. When a
 scheduled check fails, for example because the computer is offline, the
 daemon only writes the error to the log. When a user starts the check, the
-daemon shows the failure.
+daemon shows the failure. A scheduled check also downloads again when the next
+release is already complete, because pacman then fetches only what changed in
+the repository. When this download fails, the daemon only writes the error to
+the log: the release stays complete and keeps its `needed_restart`. A successful
+download runs the preview again.
 
 On SIGTERM the daemon stops the socket, lets the running verb finish and then
 exits with status 0. A running apply goes to its end: the upgrade, the channel
@@ -86,11 +111,11 @@ The daemon keeps its state in `/var/lib/crownos/update/`:
 
 | File | Content |
 |---|---|
-| `state.toml` | The last check time, the next release and the last failure. |
+| `state.toml` | The last check time, the next release with its `needed_restart`, and the last failure. |
 | `next-manifest.toml` | The signed manifest of the next release, as downloaded. |
 | `next-notes.md` | The release notes of the next release. |
 | `db/` | The private pacman database path of the download. |
-| `in-progress.toml` | Written before the pacman upgrade and after each later step: the two releases, the rollback snapshot and the last completed step. The daemon removes it when the update is complete. While it is there, only `apply` is allowed. |
+| `in-progress.toml` | Written before the pacman upgrade and after each later step: the two releases, the largest restart so far, the rollback snapshot, the `watched_versions` and the last completed step. The daemon removes it when the update is complete. While it is there, only `apply` is allowed. |
 | `applied.toml` | Written after a successful update. It stays until the restart. |
 
 An example `state.toml` after a failed post-update script:
@@ -103,6 +128,10 @@ version = "0.4.1"
 restart = "soft-reboot"
 new_packages = ["crowndock"]
 download = "complete"
+
+[next.needed_restart]
+kind = "reboot"
+packages = ["linux-cachyos"]
 
 [failure]
 message = "post-update failed with exit status: 1"
@@ -127,6 +156,10 @@ completed = "install"
 [rollback]
 snapshot = 7
 from = "0.4.0"
+
+[watched_versions]
+glibc = "2.40-1"
+nvidia-utils = "570.1-2"
 ```
 
 An example `applied.toml`:
@@ -164,6 +197,12 @@ CROWNOS_REPOSITORY_URL=file://$REPOSITORY \
 RUST_LOG=debug \
 cargo run -p crownos-updated
 ```
+
+Set `CROWNOS_UPDATE_FIRST_CHECK_SECONDS` to move the first scheduled check,
+which is 15 minutes after the start by default. The fake `pacman` must also
+answer `-Q` (a name and a version on each line), `-Sup` (package names) and
+`-Syuw`. The file `ROOT/proc/sys/kernel/osrelease` and the directory
+`ROOT/usr/lib/modules/<release>` stand for the running kernel.
 
 The socket is then `$ROOT/run/crownos/crownos-updated.sock`.
 `UpdateClient::connect()` uses the same `CROWNOS_UPDATE_ROOT`, so start

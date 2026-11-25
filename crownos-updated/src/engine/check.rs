@@ -73,19 +73,7 @@ impl Engine {
             .context("cannot save the next release")
             .at(FailedStep::Check)?;
         self.transition(|snapshot| {
-            let already_downloaded = matches!(
-                (&snapshot.next, &next),
-                (Some(known), Some(found))
-                    if known.version == found.version && known.download == DownloadStatus::Complete
-            );
-            snapshot.next = next.map(|found| NextRelease {
-                download: if already_downloaded {
-                    DownloadStatus::Complete
-                } else {
-                    found.download
-                },
-                ..found
-            });
+            snapshot.next = keep_completed_download(snapshot.next.as_ref(), next);
             snapshot.last_check = Some(UnixSeconds::now());
             snapshot.phase = Phase::Idle;
         })
@@ -152,6 +140,27 @@ async fn find_next_release(
     .map_err(|error| anyhow!("the release check stopped: {error}"))?
 }
 
+/// A release that is already downloaded stays complete, with the restart that
+/// its download found, until a new download replaces both.
+fn keep_completed_download(
+    known: Option<&NextRelease>,
+    found: Option<NextRelease>,
+) -> Option<NextRelease> {
+    let found = found?;
+    Some(match known {
+        Some(known)
+            if known.version == found.version && known.download == DownloadStatus::Complete =>
+        {
+            NextRelease {
+                download: DownloadStatus::Complete,
+                needed_restart: known.needed_restart.clone(),
+                ..found
+            }
+        }
+        _ => found,
+    })
+}
+
 fn bounded_notes(mut notes: String) -> String {
     if notes.len() > MAX_NOTES_BYTES {
         let boundary = notes.floor_char_boundary(MAX_NOTES_BYTES);
@@ -164,6 +173,65 @@ fn bounded_notes(mut notes: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn release(
+        version: &str,
+        download: DownloadStatus,
+    ) -> Result<NextRelease, Box<dyn std::error::Error>> {
+        Ok(NextRelease {
+            version: version.parse()?,
+            restart: update_manifest::RestartKind::Session,
+            notes: None,
+            new_packages: Vec::new(),
+            download,
+            needed_restart: None,
+        })
+    }
+
+    #[test]
+    fn a_complete_download_keeps_its_restart_across_checks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let need = update_manifest::RestartNeed {
+            kind: update_manifest::RestartKind::Reboot,
+            packages: vec![PackageName::try_from("linux-cachyos")?],
+        };
+        let known = NextRelease {
+            needed_restart: Some(need.clone()),
+            ..release("0.4.1", DownloadStatus::Complete)?
+        };
+        let kept = keep_completed_download(
+            Some(&known),
+            Some(release("0.4.1", DownloadStatus::Pending)?),
+        );
+        assert_eq!(
+            kept.as_ref().map(|next| next.download),
+            Some(DownloadStatus::Complete)
+        );
+        assert_eq!(kept.and_then(|next| next.needed_restart), Some(need));
+
+        let newer = keep_completed_download(
+            Some(&known),
+            Some(release("0.4.2", DownloadStatus::Pending)?),
+        );
+        assert_eq!(
+            newer.map(|next| (next.download, next.needed_restart)),
+            Some((DownloadStatus::Pending, None))
+        );
+        let pending = NextRelease {
+            download: DownloadStatus::Pending,
+            ..known
+        };
+        let again = keep_completed_download(
+            Some(&pending),
+            Some(release("0.4.1", DownloadStatus::Pending)?),
+        );
+        assert_eq!(
+            again.map(|next| next.download),
+            Some(DownloadStatus::Pending)
+        );
+        assert_eq!(keep_completed_download(None, None), None);
+        Ok(())
+    }
 
     #[test]
     fn long_notes_end_at_a_whole_line() {

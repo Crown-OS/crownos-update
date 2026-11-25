@@ -1,6 +1,7 @@
 use std::{
     env,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use update_manifest::{Keyring, endpoint::REPOSITORY_URL};
@@ -9,12 +10,15 @@ use update_proto::SOCKET_DIR;
 const ROOT_OVERRIDE: &str = "CROWNOS_UPDATE_ROOT";
 const TOOLS_OVERRIDE: &str = "CROWNOS_UPDATE_TOOLS";
 const REPOSITORY_OVERRIDE: &str = "CROWNOS_REPOSITORY_URL";
+const FIRST_CHECK_OVERRIDE: &str = "CROWNOS_UPDATE_FIRST_CHECK_SECONDS";
+const FIRST_CHECK_AFTER_START: Duration = Duration::from_secs(15 * 60);
 const SYSTEM_TOOLS: &str = "/usr/bin";
 
 /// Every file the daemon reads or writes and every program it runs, fixed at
 /// startup. `CROWNOS_UPDATE_ROOT` prefixes each file and
 /// `CROWNOS_UPDATE_TOOLS` replaces the tools directory, so a test or a
-/// rehearsal runs against a fixture.
+/// rehearsal runs against a fixture. `CROWNOS_UPDATE_FIRST_CHECK_SECONDS`
+/// moves the first scheduled check.
 #[derive(Clone, Debug)]
 pub struct Paths {
     pub repository_url: String,
@@ -23,6 +27,9 @@ pub struct Paths {
     pub state_directory: PathBuf,
     pub system_dbpath: PathBuf,
     pub private_dbpath: PathBuf,
+    pub modules_directory: PathBuf,
+    pub kernel_release: PathBuf,
+    pub first_check_delay: Duration,
     pub os_release: PathBuf,
     pub pacman_conf: PathBuf,
     pub override_pacman_conf: PathBuf,
@@ -54,7 +61,14 @@ impl Paths {
             env::var_os(TOOLS_OVERRIDE).map_or_else(|| PathBuf::from(SYSTEM_TOOLS), PathBuf::from);
         let repository_url =
             env::var(REPOSITORY_OVERRIDE).unwrap_or_else(|_| REPOSITORY_URL.to_owned());
-        Self::new(&root, &tools, repository_url)
+        let mut paths = Self::new(&root, &tools, repository_url);
+        if let Some(seconds) = env::var(FIRST_CHECK_OVERRIDE)
+            .ok()
+            .and_then(|text| text.parse().ok())
+        {
+            paths.first_check_delay = Duration::from_secs(seconds);
+        }
+        paths
     }
 
     pub fn new(root: &Path, tools: &Path, repository_url: String) -> Self {
@@ -66,6 +80,9 @@ impl Paths {
             state_directory: file("/var/lib/crownos/update"),
             system_dbpath: file("/var/lib/pacman"),
             private_dbpath: file("/var/lib/crownos/update/db"),
+            modules_directory: file("/usr/lib/modules"),
+            kernel_release: file("/proc/sys/kernel/osrelease"),
+            first_check_delay: FIRST_CHECK_AFTER_START,
             os_release: file("/etc/os-release"),
             pacman_conf: file("/etc/pacman.conf"),
             override_pacman_conf: file("/run/crownos/update/pacman.conf"),
@@ -123,6 +140,12 @@ mod tests {
             paths.private_dbpath,
             Path::new("/var/lib/crownos/update/db")
         );
+        assert_eq!(paths.modules_directory, Path::new("/usr/lib/modules"));
+        assert_eq!(
+            paths.kernel_release,
+            Path::new("/proc/sys/kernel/osrelease")
+        );
+        assert_eq!(paths.first_check_delay, FIRST_CHECK_AFTER_START);
         assert_eq!(paths.keyring.gpg, Path::new("/usr/bin/gpg"));
         assert_eq!(
             paths.applied_presets,

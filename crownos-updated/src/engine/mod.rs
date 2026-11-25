@@ -8,7 +8,9 @@ mod package_lock;
 mod pacman;
 mod persisted;
 mod presets;
+mod preview;
 mod restart;
+mod restart_escalation;
 mod retire;
 mod startup;
 mod state;
@@ -19,13 +21,12 @@ use tokio::{
     sync::{mpsc, watch},
     time::{Instant, MissedTickBehavior, interval_at},
 };
-use update_proto::{FailedStep, Failure, Phase, Rollback, Snapshot, Verb};
+use update_proto::{DownloadStatus, FailedStep, Failure, Phase, Rollback, Snapshot, Verb};
 
 use crate::paths::Paths;
 use persisted::Store;
 use state::Published;
 
-const FIRST_CHECK_AFTER_START: Duration = Duration::from_secs(15 * 60);
 const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_FAILURE_MESSAGE_BYTES: usize = 2 * 1024;
 
@@ -80,7 +81,10 @@ impl Engine {
     /// Runs verbs until every sender is gone. The verb that runs when the
     /// senders go away finishes first; verbs still queued then are dropped.
     pub async fn run(self, mut verbs: mpsc::UnboundedReceiver<Verb>) {
-        let mut schedule = interval_at(Instant::now() + FIRST_CHECK_AFTER_START, CHECK_INTERVAL);
+        let mut schedule = interval_at(
+            Instant::now() + self.paths.first_check_delay,
+            CHECK_INTERVAL,
+        );
         schedule.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             let (verb, trigger) = tokio::select! {
@@ -107,7 +111,7 @@ impl Engine {
         }
         let shown_failure = self.published.with(|snapshot| snapshot.failure.clone());
         let outcome = match verb {
-            Verb::Check => self.check_and_download(verbs).await,
+            Verb::Check => self.check_and_download(trigger, verbs).await,
             Verb::Download => self.download().await,
             Verb::Apply => self.apply().await,
             Verb::Restart => self.restart().await,
@@ -117,7 +121,13 @@ impl Engine {
         };
         let message = bounded_message(format!("{:#}", failure.error));
         tracing::warn!("{:?} failed: {message}", failure.step);
-        if is_only_logged(trigger, failure.step) {
+        let download_was_complete = self.published.with(|snapshot| {
+            snapshot
+                .next
+                .as_ref()
+                .is_some_and(|next| next.download == DownloadStatus::Complete)
+        });
+        if is_only_logged(trigger, failure.step, download_was_complete) {
             self.published.line(
                 Phase::Checking,
                 &format!("The scheduled check failed: {message}"),
@@ -140,14 +150,18 @@ impl Engine {
         .await;
     }
 
+    /// A scheduled check downloads again when the release is complete, which
+    /// only fetches what changed in the repository since the last download.
     async fn check_and_download(
         &self,
+        trigger: Trigger,
         verbs: &mpsc::UnboundedReceiver<Verb>,
     ) -> Result<(), StepFailure> {
         self.check().await?;
-        let download_fits = self
-            .published
-            .with(|snapshot| snapshot.refusal(Verb::Download).is_none());
+        let download_fits = self.published.with(|snapshot| match trigger {
+            Trigger::Caller => snapshot.refusal(Verb::Download).is_none(),
+            Trigger::Schedule => snapshot.next.is_some(),
+        });
         if download_fits && !verbs.is_closed() {
             self.download().await?;
         }
@@ -215,9 +229,12 @@ impl Engine {
 }
 
 /// Being offline at a scheduled check is not a failure to show; the
-/// failure shown before the check stays.
-fn is_only_logged(trigger: Trigger, step: FailedStep) -> bool {
-    trigger == Trigger::Schedule && step == FailedStep::Check
+/// failure shown before the check stays. The same holds for a scheduled
+/// download of a release that is already complete: the earlier download and
+/// the restart it found are still good.
+fn is_only_logged(trigger: Trigger, step: FailedStep, download_was_complete: bool) -> bool {
+    trigger == Trigger::Schedule
+        && (step == FailedStep::Check || step == FailedStep::Download && download_was_complete)
 }
 
 fn bounded_message(mut message: String) -> String {
@@ -292,13 +309,24 @@ mod tests {
     }
 
     #[test]
-    fn only_a_scheduled_check_fails_quietly() {
-        assert!(is_only_logged(Trigger::Schedule, FailedStep::Check));
-        assert!(!is_only_logged(Trigger::Caller, FailedStep::Check));
-        assert!(!is_only_logged(Trigger::Schedule, FailedStep::Download));
+    fn only_a_scheduled_step_fails_quietly() {
+        assert!(is_only_logged(Trigger::Schedule, FailedStep::Check, false));
+        assert!(!is_only_logged(Trigger::Caller, FailedStep::Check, false));
         assert!(!is_only_logged(
             Trigger::Schedule,
-            FailedStep::DetectRelease
+            FailedStep::Download,
+            false
+        ));
+        assert!(is_only_logged(
+            Trigger::Schedule,
+            FailedStep::Download,
+            true
+        ));
+        assert!(!is_only_logged(Trigger::Caller, FailedStep::Download, true));
+        assert!(!is_only_logged(
+            Trigger::Schedule,
+            FailedStep::DetectRelease,
+            true
         ));
     }
 
