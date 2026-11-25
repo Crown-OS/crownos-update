@@ -5,15 +5,16 @@ use std::{process::Stdio, time::Duration};
 use anyhow::{Context, bail};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
-    process::{Child, ChildStdin, Command},
+    process::{Child, ChildStderr, ChildStdin, Command},
     time::timeout,
 };
 
 use crate::paths::Paths;
 
-const BLOCKED_ACTIONS: &str = "sleep:shutdown:idle:handle-lid-switch:handle-power-key:handle-suspend-key:handle-hibernate-key:handle-reboot-key";
+const BLOCKED_ACTIONS: &str = "sleep:shutdown:idle:handle-lid-switch:handle-power-key:handle-suspend-key:handle-hibernate-key";
 const HOLDER_SCRIPT: &str = "echo held; exec cat";
 const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
+const ERROR_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The lock ends when `systemd-inhibit` exits. It exits when `cat` reads the
 /// end of its input, so closing the input releases the lock, also when the
@@ -21,6 +22,15 @@ const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct SleepInhibitor {
     _input: ChildStdin,
     _holder: Child,
+}
+
+async fn first_error_line(errors: ChildStderr) -> String {
+    let mut line = String::new();
+    let read = timeout(ERROR_TIMEOUT, BufReader::new(errors).read_line(&mut line)).await;
+    match read {
+        Ok(Ok(bytes)) if bytes > 0 => line.trim().to_owned(),
+        _ => "no message".to_owned(),
+    }
 }
 
 impl SleepInhibitor {
@@ -33,10 +43,15 @@ impl SleepInhibitor {
             .args(["sh", "-c", HOLDER_SCRIPT])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
             .spawn()
             .context("cannot start systemd-inhibit")?;
-        let (Some(input), Some(output)) = (holder.stdin.take(), holder.stdout.take()) else {
+        let (Some(input), Some(output), Some(errors)) = (
+            holder.stdin.take(),
+            holder.stdout.take(),
+            holder.stderr.take(),
+        ) else {
             bail!("systemd-inhibit has no pipes");
         };
         let mut first_line = String::new();
@@ -49,7 +64,10 @@ impl SleepInhibitor {
             if let Err(error) = holder.start_kill() {
                 tracing::warn!("cannot stop systemd-inhibit: {error}");
             }
-            bail!("systemd-inhibit did not take the lock");
+            bail!(
+                "systemd-inhibit did not take the lock: {}",
+                first_error_line(errors).await
+            );
         }
         Ok(Self {
             _input: input,

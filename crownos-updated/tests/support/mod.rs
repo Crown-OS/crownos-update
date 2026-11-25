@@ -443,8 +443,8 @@ fn write_tools(root: &Path) -> std::io::Result<()> {
             "if [ -e '{root_text}/fail/inhibit' ]; then echo 'no bus' >&2; exit 1; fi\n\
              echo \"systemd-inhibit hold $*\" >> '{log}'\n\
              for argument; do case \"$argument\" in --*) shift ;; *) break ;; esac; done\n\
-             \"$@\"\n\
-             echo 'systemd-inhibit release' >> '{log}'\n"
+             ( \"$@\"; echo 'systemd-inhibit release' >> '{log}' ) <&0 &\n\
+             wait\n"
         ),
     )?;
     write_script(

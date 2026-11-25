@@ -132,7 +132,7 @@ async fn the_sleep_lock_spans_the_update() -> TestResult {
     assert!(hold < position(&events, "snapper --no-dbus -c root create")?);
     assert!(position(&events, "post-update")? < position(&events, "systemd-inhibit release")?);
     for expected in [
-        "--what=sleep:shutdown:idle:handle-lid-switch:handle-power-key:handle-suspend-key:handle-hibernate-key:handle-reboot-key",
+        "--what=sleep:shutdown:idle:handle-lid-switch:handle-power-key:handle-suspend-key:handle-hibernate-key",
         "--mode=block",
         "--who=CrownOS update",
         "--why=Installing CrownOS 0.4.1",
@@ -157,10 +157,8 @@ async fn a_failed_sleep_lock_does_not_stop_the_update() -> TestResult {
     let snapshot = applied(&mut client).await?;
     assert!(snapshot.failure.is_none(), "{:?}", snapshot.failure);
     assert!(
-        snapshot
-            .log_tail
-            .iter()
-            .any(|line| line.starts_with("Cannot keep the computer awake")),
+        snapshot.log_tail.iter().any(|line| line
+            == "Cannot keep the computer awake: systemd-inhibit did not take the lock: no bus"),
         "{:?}",
         snapshot.log_tail
     );

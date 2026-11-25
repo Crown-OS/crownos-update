@@ -26,6 +26,15 @@ message is a sentence for the user, for example "The battery is at 18 %.
 Connect the charger, then update." `UpdateClient` shows it as
 `ClientError::PowerRequired`.
 
+`crownos-ipc` hashes the written signature of each call. The `Snapshot` type
+travels as `SnapshotV2`. When the wire format of the snapshot changes, the
+alias gets a new name. A client that is newer than the running daemon then gets
+the error code `UNKNOWN_METHOD` (1) and does not read wrong bytes.
+`UpdateClient` shows this as `ClientError::RestartRequired`: the daemon
+is replaced when the computer restarts. `crownos-update-notify` stays quiet in
+this case and tries again later. The test `the_wire_bytes_of_a_snapshot_do_not_change`
+holds the bytes of a sample snapshot. Change the alias name when it fails.
+
 ### Power protection
 
 - The daemon looks at `/sys/class/power_supply` when it gets `apply`. External
@@ -40,20 +49,15 @@ Connect the charger, then update." `UpdateClient` shows it as
 - From the start of an apply until it ends, the daemon holds a
   `systemd-inhibit` lock (`sleep`, `shutdown`, `idle`, `handle-lid-switch`,
   `handle-power-key`, `handle-suspend-key`, `handle-hibernate-key`,
-  `handle-reboot-key`, mode `block`). The lock is a child process that runs
+  mode `block`). The lock is a child process that runs
   `systemd-inhibit ... sh -c 'echo held; exec cat'` with a pipe as input. The
   daemon waits for the line `held`. When the daemon drops the pipe, or dies,
   `cat` ends and the lock is gone. When the lock cannot be taken, the daemon
-  writes a line to the log tail and the update continues.
-
-`crownos-ipc` hashes the written signature of each call. The `Snapshot` type
-travels as `SnapshotV2`. When the wire format of the snapshot changes, the
-alias gets a new name. A client that is newer than the running daemon then gets
-the error code `UNKNOWN_METHOD` (1) and does not read wrong bytes.
-`UpdateClient` shows this as `ClientError::RestartRequired`: the daemon
-is replaced when the computer restarts. `crownos-update-notify` stays quiet in
-this case and tries again later. The test `the_wire_bytes_of_a_snapshot_do_not_change`
-holds the bytes of a sample snapshot. Change the alias name when it fails.
+  writes a line with the first line of the error output of `systemd-inhibit` to the
+  log tail and the update continues.
+- Test the exact `systemd-inhibit` argv as root in a virtual machine before a
+  release. A run as a normal user once crashed `systemd-logind` (systemd 262)
+  and left a record in `/run/systemd/inhibit`. Never run it on a development computer.
 
 ### The rollback hold
 
