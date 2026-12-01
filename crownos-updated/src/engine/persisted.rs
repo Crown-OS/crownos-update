@@ -231,8 +231,17 @@ impl Store {
     }
 }
 
+/// `None` when the file is missing, unreadable or malformed. Only a missing
+/// file is silent.
 async fn read_toml<T: serde::de::DeserializeOwned>(path: PathBuf) -> Option<T> {
-    let text = fs::read_to_string(&path).await.ok()?;
+    let text = fs::read_to_string(&path)
+        .await
+        .inspect_err(|error| {
+            if error.kind() != io::ErrorKind::NotFound {
+                tracing::warn!("cannot read {}: {error}", path.display());
+            }
+        })
+        .ok()?;
     toml::from_str(&text)
         .inspect_err(|error| tracing::warn!("ignoring {}: {error}", path.display()))
         .ok()

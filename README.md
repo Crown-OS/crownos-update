@@ -107,7 +107,9 @@ check or the download, and `apply` stays allowed.
    upgrade installs. The daemon looks them up in the restart rules of
    `update-manifest` (`restart_rules.rs`) and keeps the result as
    `needed_restart` of the next release. When this preview fails, the daemon
-   writes a warning and keeps no `needed_restart`; the download is still complete.
+   writes a warning and keeps the `needed_restart` of an earlier preview, or no
+   `needed_restart` when no earlier preview gave one; the download is still
+   complete.
 3. **Apply**: a low battery without a charger stops the apply (see Power
    protection). When `/var/lib/pacman/db.lck` exists, stop before the snapshot
    with the message "Another program is installing packages. Wait until it

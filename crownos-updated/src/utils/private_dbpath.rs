@@ -12,7 +12,8 @@ const LOCAL_DATABASE: &str = "local";
 /// Makes `private` a pacman database path that shares the installed-package
 /// records of `system` and keeps its own sync databases and lock. A download
 /// that uses it never takes the system lock and never changes the system
-/// database. The directories are 0755 because pacman downloads as an
+/// database. The link target is absolute, so it reaches `system` from the
+/// directory of the link also when `system` is relative. The directories are 0755 because pacman downloads as an
 /// unprivileged user that must be able to enter them.
 pub fn prepare_private_dbpath(system: &Path, private: &Path) -> io::Result<()> {
     DirBuilder::new()
@@ -20,7 +21,10 @@ pub fn prepare_private_dbpath(system: &Path, private: &Path) -> io::Result<()> {
         .mode(DIRECTORY_MODE)
         .create(private)?;
     fs::set_permissions(private, Permissions::from_mode(DIRECTORY_MODE))?;
-    link_local_database(&system.join(LOCAL_DATABASE), &private.join(LOCAL_DATABASE))?;
+    link_local_database(
+        &std::path::absolute(system.join(LOCAL_DATABASE))?,
+        &private.join(LOCAL_DATABASE),
+    )?;
     remove_stale_lock(&private.join(LOCK_FILE_NAME))
 }
 
@@ -50,6 +54,26 @@ mod tests {
 
     fn mode(path: &Path) -> io::Result<u32> {
         Ok(fs::metadata(path)?.permissions().mode() & 0o777)
+    }
+
+    #[test]
+    fn a_relative_system_path_links_to_the_system_database() -> io::Result<()> {
+        let working_directory = std::env::current_dir()?;
+        let root = tempfile::tempdir_in(&working_directory)?;
+        let relative_root = root
+            .path()
+            .strip_prefix(&working_directory)
+            .map_err(io::Error::other)?;
+        let system = relative_root.join("var/lib/pacman");
+        let private = relative_root.join("var/lib/crownos/update/db");
+        fs::create_dir_all(system.join("local"))?;
+        fs::write(system.join("local/ALPM_DB_VERSION"), "9")?;
+        prepare_private_dbpath(&system, &private)?;
+        assert_eq!(
+            fs::read_to_string(private.join("local/ALPM_DB_VERSION"))?,
+            "9"
+        );
+        Ok(())
     }
 
     #[test]

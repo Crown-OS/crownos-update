@@ -60,18 +60,14 @@ impl Engine {
         let _awake;
         let update = match resumed {
             Some(update) => {
-                _awake = self
-                    .start_apply(Phase::Applying(first_step_of(&update)), &next)
-                    .await;
+                _awake = self.start_apply(first_step_of(&update), &next).await?;
                 update
             }
             None => {
                 let from = installed
                     .context("cannot tell which CrownOS release is installed")
                     .at(failed_at(ApplyStep::Snapshot))?;
-                _awake = self
-                    .start_apply(Phase::Applying(ApplyStep::Snapshot), &next)
-                    .await;
+                _awake = self.start_apply(ApplyStep::Snapshot, &next).await?;
                 let rollback = self.prepare_rollback(&from, &next.version).await?;
                 InProgressUpdate {
                     from,
@@ -88,21 +84,31 @@ impl Engine {
         self.continue_update(update).await
     }
 
-    /// The choice to update ends a rollback hold. The lock against sleep and
-    /// shutdown lasts until the apply returns, so a computer that goes to
-    /// sleep cannot stop the update halfway.
-    async fn start_apply(&self, phase: Phase, next: &NextRelease) -> Option<SleepInhibitor> {
+    /// The choice to update ends a rollback hold. The apply stops when the
+    /// end of the hold cannot be recorded, because the hold would come back
+    /// after a restart of the daemon. The lock against sleep and shutdown
+    /// lasts until the apply returns, so a computer that goes to sleep cannot
+    /// stop the update halfway.
+    async fn start_apply(
+        &self,
+        step: ApplyStep,
+        next: &NextRelease,
+    ) -> Result<Option<SleepInhibitor>, StepFailure> {
+        let phase = Phase::Applying(step);
         self.begin(phase).await;
-        self.release_rolled_back_hold().await;
+        self.release_rolled_back_hold()
+            .await
+            .context("cannot record the end of the rollback hold")
+            .at(failed_at(step))?;
         let why = format!("Installing CrownOS {}", next.version);
-        match SleepInhibitor::hold(&self.paths, &why).await {
+        Ok(match SleepInhibitor::hold(&self.paths, &why).await {
             Ok(inhibitor) => Some(inhibitor),
             Err(error) => {
                 self.published
                     .line(phase, &format!("Cannot keep the computer awake: {error:#}"));
                 None
             }
-        }
+        })
     }
 
     /// The recorded unfinished update to `next`, else the rollback of a

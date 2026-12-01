@@ -1,6 +1,8 @@
 //! The hold after a rollback: the release that failed stays offered, but
 //! Settings asks before it tries that release again.
 
+use std::io;
+
 use update_manifest::ReleaseVersion;
 use update_proto::{RolledBack, SnapperNumber};
 
@@ -63,16 +65,16 @@ impl Engine {
     }
 
     /// An apply is the choice to try again: the hold ends and stays ended
-    /// after a restart of the daemon.
-    pub(super) async fn release_rolled_back_hold(&self) {
+    /// after a restart of the daemon. The hold stays when its end cannot be
+    /// recorded.
+    pub(super) async fn release_rolled_back_hold(&self) -> io::Result<()> {
         let Some(held) = self.published.with(|snapshot| snapshot.rolled_back.clone()) else {
-            return;
+            return Ok(());
         };
-        if let Err(error) = self.store.save_released_recovery(held.snapshot).await {
-            tracing::warn!("cannot record the released rollback: {error}");
-        }
+        self.store.save_released_recovery(held.snapshot).await?;
         self.transition(|snapshot| snapshot.rolled_back = None)
             .await;
+        Ok(())
     }
 }
 

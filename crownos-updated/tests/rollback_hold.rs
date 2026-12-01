@@ -119,6 +119,35 @@ async fn an_apply_ends_the_hold_for_good() -> TestResult {
 }
 
 #[tokio::test]
+async fn an_unrecorded_release_keeps_the_hold_and_makes_no_snapshot() -> TestResult {
+    let fixture = Fixture::start(&recovered_layout(WITH_USERDATA))?;
+    let record = fixture.root.join(RECOVERY_RECORD);
+    std::fs::create_dir_all(&record)?;
+    std::fs::write(record.join("blocker"), "")?;
+    let mut client = fixture.connect().await?;
+    assert_eq!(
+        downloaded(&mut client).await?.rolled_back,
+        Some(expected_hold()?)
+    );
+
+    client.apply().await?;
+    let snapshot = wait_for(&mut client, |snapshot| {
+        snapshot.is_idle() && snapshot.failure.is_some()
+    })
+    .await?;
+    assert_eq!(snapshot.rolled_back, Some(expected_hold()?));
+    assert!(
+        !fixture
+            .commands()
+            .iter()
+            .any(|line| line.starts_with("snapper") && line.contains(" create")),
+        "{:?}",
+        fixture.commands()
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn the_replaced_roots_are_pruned_after_the_snapshots() -> TestResult {
     let fixture = Fixture::start(&Options::chain())?;
     let mut client = fixture.connect().await?;
