@@ -205,9 +205,10 @@ impl Drop for Fixture {
 
 fn spawn_daemon(root: &Path, first_check_seconds: Option<u64>) -> FixtureResult<Child> {
     let mut daemon = Command::new(env!("CARGO_BIN_EXE_crownos-updated"));
-    if let Some(seconds) = first_check_seconds {
-        daemon.env("CROWNOS_UPDATE_FIRST_CHECK_SECONDS", seconds.to_string());
-    }
+    match first_check_seconds {
+        Some(seconds) => daemon.env("CROWNOS_UPDATE_FIRST_CHECK_SECONDS", seconds.to_string()),
+        None => daemon.env_remove("CROWNOS_UPDATE_FIRST_CHECK_SECONDS"),
+    };
     Ok(daemon
         .env("CROWNOS_UPDATE_ROOT", root)
         .env("CROWNOS_UPDATE_TOOLS", root.join("tools"))
@@ -444,7 +445,8 @@ fn write_tools(root: &Path) -> std::io::Result<()> {
             "if [ -e '{root_text}/fail/inhibit' ]; then echo 'no bus' >&2; exit 1; fi\n\
              echo \"systemd-inhibit hold $*\" >> '{log}'\n\
              for argument; do case \"$argument\" in --*) shift ;; *) break ;; esac; done\n\
-             ( \"$@\"; echo 'systemd-inhibit release' >> '{log}' ) <&0 &\n\
+             exec 3<&0\n\
+             ( \"$@\" <&3; echo 'systemd-inhibit release' >> '{log}' ) &\n\
              wait\n"
         ),
     )?;
