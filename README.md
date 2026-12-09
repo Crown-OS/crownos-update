@@ -134,11 +134,12 @@ check or the download, and `apply` stays allowed.
 
    | Restart | Packages |
    |---|---|
-   | Reboot | `linux-cachyos*` (not `-headers`, `-dbg`, `-docs`), `linux`, `linux-lts`, `linux-zen`, `nvidia*`, `*-nvidia*` |
+   | Reboot | `linux`, `linux-lts`, `linux-zen`, `linux-cachyos*` (not `-headers`, `-dbg`, `-docs`), `nvidia*`, `*-nvidia*` |
    | Soft reboot | `glibc`, `systemd`, `systemd-libs`, `dbus`, `dbus-broker`, `dbus-broker-units`, `crownos-update` |
    | None | all other packages: they add no restart, and the `restart` of the release manifest applies |
 
-   `linux-firmware*` never needs a restart.
+   `linux-firmware*` never needs a restart. The `linux-cachyos*` rule stays for
+   systems that move from the CachyOS kernel of CrownOS 0.5.0 to `linux`.
 
 The daemon checks 15 minutes after it starts and then every 24 hours. When a
 scheduled check fails, for example because the computer is offline, the
@@ -190,7 +191,7 @@ download = "complete"
 
 [next.needed_restart]
 kind = "reboot"
-packages = ["linux-cachyos"]
+packages = ["linux"]
 
 [failure]
 message = "post-update failed with exit status: 1"

@@ -194,7 +194,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let need = update_manifest::RestartNeed {
             kind: update_manifest::RestartKind::Reboot,
-            packages: vec![PackageName::try_from("linux-cachyos")?],
+            packages: vec![PackageName::try_from("linux")?],
         };
         let known = NextRelease {
             needed_restart: Some(need.clone()),

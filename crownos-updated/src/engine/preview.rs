@@ -48,8 +48,8 @@ mod tests {
 
     #[test]
     fn only_lines_that_are_package_names_are_kept() {
-        let names = package_names("linux-cachyos\n:: Synchronizing\nwarning: x y\n  mesa  \n\n");
+        let names = package_names("linux\n:: Synchronizing\nwarning: x y\n  mesa  \n\n");
         let names: Vec<&str> = names.iter().map(PackageName::as_str).collect();
-        assert_eq!(names, ["linux-cachyos", "mesa"]);
+        assert_eq!(names, ["linux", "mesa"]);
     }
 }
