@@ -2,8 +2,8 @@ use update_manifest::ReleaseVersion;
 use update_proto::SnapperNumber;
 
 const ROLLBACK_DIRECTORY: &str = "/EFI/CrownOS/rollback";
-const KERNEL: &str = "vmlinuz-linux-cachyos";
-const INITRAMFS: &str = "initramfs-linux-cachyos.img";
+const KERNEL: &str = "vmlinuz-linux";
+const INITRAMFS: &str = "initramfs-linux.img";
 const RECOVER_PARAMETER: &str = "crownos.recover";
 
 /// The entry file without an entry, for when the kept kernel pair may be gone.
@@ -44,8 +44,8 @@ mod tests {
         assert_eq!(
             stanza,
             "menuentry \"Rollback to CrownOS 0.4.0\" {\n    \
-             loader /EFI/CrownOS/rollback/vmlinuz-linux-cachyos\n    \
-             initrd /EFI/CrownOS/rollback/initramfs-linux-cachyos.img\n    \
+             loader /EFI/CrownOS/rollback/vmlinuz-linux\n    \
+             initrd /EFI/CrownOS/rollback/initramfs-linux.img\n    \
              options \"root=PARTUUID=abc rw quiet crownos.recover=7\"\n}\n"
         );
         Ok(())
