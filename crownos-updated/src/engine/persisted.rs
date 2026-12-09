@@ -281,7 +281,7 @@ mod tests {
                 download: DownloadStatus::Complete,
                 needed_restart: Some(RestartNeed {
                     kind: RestartKind::Reboot,
-                    packages: vec![PackageName::try_from("linux-cachyos")?],
+                    packages: vec![PackageName::try_from("linux")?],
                 }),
             }),
             failure: Some(Failure {

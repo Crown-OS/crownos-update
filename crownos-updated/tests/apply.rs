@@ -9,8 +9,8 @@ use update_client::{
 const OVERRIDE_CONF: &str = "--config ROOT/run/crownos/update/pacman.conf";
 const PRIVATE_DATABASE: &str = "--dbpath ROOT/var/lib/crownos/update/db --logfile /dev/null";
 const STANZA: &str = "menuentry \"Rollback to CrownOS 0.4.0\" {\n    \
-    loader /EFI/CrownOS/rollback/vmlinuz-linux-cachyos\n    \
-    initrd /EFI/CrownOS/rollback/initramfs-linux-cachyos.img\n    \
+    loader /EFI/CrownOS/rollback/vmlinuz-linux\n    \
+    initrd /EFI/CrownOS/rollback/initramfs-linux.img\n    \
     options \"root=PARTUUID=abc rw quiet crownos.recover=7\"\n}\n";
 const APPLIED_MARKER: &str = "var/lib/crownos/update/applied.toml";
 const IN_PROGRESS: &str = "var/lib/crownos/update/in-progress.toml";
@@ -696,7 +696,7 @@ fn pending_kind(snapshot: &Snapshot) -> Option<RestartKind> {
 async fn a_session_release_becomes_a_reboot_when_the_preview_lists_a_kernel() -> TestResult {
     let fixture = Fixture::start(&session_release_options(&[(
         "preview",
-        "linux-cachyos\ncrowndock\nmesa\n",
+        "linux\ncrowndock\nmesa\n",
     )]))?;
     let mut client = fixture.connect().await?;
     let (downloaded, finished) = download_and_apply(&mut client).await?;
@@ -710,7 +710,7 @@ async fn a_session_release_becomes_a_reboot_when_the_preview_lists_a_kernel() ->
             .iter()
             .map(|name| name.as_str())
             .collect::<Vec<_>>(),
-        ["linux-cachyos"]
+        ["linux"]
     );
     assert_eq!(pending_kind(&finished), Some(RestartKind::Reboot));
     assert!(
@@ -764,7 +764,7 @@ async fn missing_modules_of_the_running_kernel_need_a_reboot() -> TestResult {
 #[tokio::test]
 async fn a_failed_preview_does_not_fail_the_download() -> TestResult {
     let fixture = Fixture::start(&session_release_options(&[
-        ("preview", "linux-cachyos\n"),
+        ("preview", "linux\n"),
         ("fail/preview", ""),
     ]))?;
     let mut client = fixture.connect().await?;
@@ -777,7 +777,7 @@ async fn a_failed_preview_does_not_fail_the_download() -> TestResult {
 
 const DOWNLOADED_WITH_A_KERNEL: &str = "last_check = 1\n\n[next]\nversion = \"0.4.1\"\n\
     restart = \"session\"\nnew_packages = [\"crowndock\"]\ndownload = \"complete\"\n\n\
-    [next.needed_restart]\nkind = \"reboot\"\npackages = [\"linux-cachyos\"]\n";
+    [next.needed_restart]\nkind = \"reboot\"\npackages = [\"linux\"]\n";
 
 #[tokio::test]
 async fn a_scheduled_check_keeps_the_restart_when_the_new_download_fails() -> TestResult {

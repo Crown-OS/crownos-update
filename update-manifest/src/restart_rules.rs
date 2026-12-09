@@ -118,16 +118,10 @@ mod tests {
 
     #[test]
     fn the_largest_restart_wins_and_names_its_packages() -> Result<(), crate::PackageNameError> {
-        let names = [
-            "mesa",
-            "glibc",
-            "nvidia-utils",
-            "linux-cachyos",
-            "nvidia-utils",
-        ]
-        .map(package)
-        .into_iter()
-        .collect::<Result<Vec<_>, _>>()?;
+        let names = ["mesa", "glibc", "nvidia-utils", "linux", "nvidia-utils"]
+            .map(package)
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?;
         let need = restart_need(&names).map(|need| {
             (
                 need.kind,
@@ -140,7 +134,7 @@ mod tests {
         });
         assert_eq!(
             need,
-            Some((RestartKind::Reboot, "linux-cachyos,nvidia-utils".to_owned()))
+            Some((RestartKind::Reboot, "linux,nvidia-utils".to_owned()))
         );
         let harmless = [package("mesa")?, package("amd-ucode")?];
         assert_eq!(restart_need(&harmless), None);
