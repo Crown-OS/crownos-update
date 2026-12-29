@@ -155,6 +155,21 @@ mod tests {
     }
 
     #[test]
+    fn a_fallback_mirror_cannot_override_the_first_valid_channel() {
+        let mirrors = "[crownos]\r\n\
+            # Server = https://old.example/testing/$arch\r\n\
+            Server = https://mirror.example/current/$arch\r\n\
+            Server = https://mirror.example/stable/$arch\r\n\
+            Server = https://backup.example/testing/$arch\r\n\
+            [extra]\r\nServer = https://elsewhere.example/testing/$arch\r\n";
+        assert_eq!(installed_channel(mirrors), Some(Channel::Stable));
+        assert_eq!(
+            installed_channel(&mirrors.replace("[crownos]", "[core]")),
+            None
+        );
+    }
+
+    #[test]
     fn server_urls_round_trip() -> Result<(), Box<dyn std::error::Error>> {
         let url = "https://repo.crownos.org/v0.4.0/$arch";
         let (base, channel) = split_server_url(url).ok_or("no channel")?;
