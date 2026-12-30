@@ -33,7 +33,7 @@ Each platform has its own repository, manifest and boot loader:
   ID or an ID that does not fit `/proc/sys/kernel/arch` is an error, and the
   daemon does not update the system.
 - **URLs**: a channel is at
-  `https://repo.crownos.org/<platform>/<channel>/`, with the packages in
+  `https://download.crownos.org/repo/<platform>/<channel>/`, with the packages in
   `$arch` and the manifest in `manifest.toml`. The older layout
   `https://repo.crownos.org/<channel>/` means `x86_64`. The daemon reads the
   layout from the `[crownos]` server in `pacman.conf` and keeps it, so an older
