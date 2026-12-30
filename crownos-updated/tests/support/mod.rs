@@ -16,10 +16,16 @@ use std::{
 use tokio::time::{Instant, sleep};
 use update_client::UpdateClient;
 use update_client::proto::Snapshot;
+use update_manifest::Platform;
 
 pub type TestResult = Result<(), Box<dyn std::error::Error>>;
 type FixtureResult<T> = Result<T, Box<dyn std::error::Error>>;
 
+pub const KERNEL_IMAGE: &str = "efi/EFI/Linux/crownos.efi";
+pub const ROLLBACK_KERNEL_IMAGE: &str = "efi/EFI/Linux/crownos-rollback.efi";
+const ROLLBACK_ADDONS: &str = "efi/EFI/Linux/crownos-rollback.efi.extra.d";
+pub const NEW_KERNEL_IMAGE: &str = "unified kernel image of 0.4.1, which is longer";
+pub const INSTALLED_KERNEL_IMAGE: &str = "unified kernel image of 0.4.0";
 pub const RUNNING_KERNEL: &str = "6.12.1-test";
 const FINGERPRINT: &str = "AB12CD34AB12CD34AB12CD34AB12CD34AB12CD34";
 const WAIT_LIMIT: Duration = Duration::from_secs(20);
@@ -39,6 +45,9 @@ pub struct Release<'a> {
 }
 
 pub struct Options<'a> {
+    /// The installed platform. `None` is a system from before the platforms:
+    /// no platform file, and a repository and manifests that name none.
+    pub platform: Option<Platform>,
     pub installed_version: &'a str,
     pub installed_packages: &'a [&'a str],
     pub stable: Release<'a>,
@@ -62,6 +71,7 @@ pub struct Fixture {
 impl Options<'_> {
     pub fn chain() -> Self {
         Options {
+            platform: None,
             installed_version: "0.4.0",
             installed_packages: &["crownbar"],
             stable: Release {
@@ -191,6 +201,24 @@ impl Fixture {
         }
     }
 
+    /// Replaces a fake tool, or adds one, before the daemon runs it.
+    pub fn write_tool(&self, name: &str, body: &str) -> std::io::Result<()> {
+        let _serial = SERIAL
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        write_script(&self.root.join("tools").join(name), body)
+    }
+
+    /// Runs `crownos-esp-kernel`, as the boot units do.
+    pub fn esp_kernel(&self, verb: &str) -> std::io::Result<std::process::ExitStatus> {
+        let _serial = SERIAL
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Command::new(self.root.join("tools/crownos-esp-kernel"))
+            .arg(verb)
+            .status()
+    }
+
     pub fn daemon_log(&self) -> String {
         self.read("daemon.log")
     }
@@ -274,7 +302,8 @@ fn write_root(root: &Path, options: &Options<'_>) -> FixtureResult<()> {
         root,
         "etc/pacman.conf",
         &format!(
-            "[options]\nArchitecture = auto\n\n[crownos]\nSigLevel = Required\nServer = https://repo.crownos.org/v{}/$arch\n\n[core]\nInclude = /etc/pacman.d/mirrorlist\n",
+            "[options]\nArchitecture = auto\n\n[crownos]\nSigLevel = Required\nServer = https://repo.crownos.org/{}v{}/$arch\n\n[core]\nInclude = /etc/pacman.d/mirrorlist\n",
+            platform_directory(options.platform),
             options.installed_version
         ),
     )?;
@@ -314,7 +343,7 @@ fn write_root(root: &Path, options: &Options<'_>) -> FixtureResult<()> {
         r#"{"root": [{"number": 0, "userdata": null}, {"number": 3, "userdata": {"crownos-rollback": "0.4.0"}}, {"number": 5, "userdata": {"important": "yes"}}, {"number": 7, "userdata": {"crownos-rollback": "0.4.1"}}]}"#,
     )?;
     fs::create_dir_all(root.join("var/lib/pacman/local"))?;
-    fs::create_dir_all(root.join("efi/EFI/refind"))?;
+    write_platform(root, options.platform)?;
     fs::create_dir_all(root.join("fail"))?;
     for (path, contents) in options.files {
         write_file(root, path, contents)?;
@@ -332,7 +361,32 @@ fn write_root(root: &Path, options: &Options<'_>) -> FixtureResult<()> {
     Ok(())
 }
 
-fn manifest(release: &Release<'_>) -> String {
+fn platform_directory(platform: Option<Platform>) -> String {
+    platform.map_or_else(String::new, |platform| format!("{platform}/"))
+}
+
+/// The platform file and the boot files that its installer leaves on the ESP.
+fn write_platform(root: &Path, platform: Option<Platform>) -> std::io::Result<()> {
+    if let Some(platform) = platform {
+        write_file(root, "usr/lib/crownos/platform", &format!("{platform}\n"))?;
+    }
+    let platform = platform.unwrap_or_default();
+    write_file(
+        root,
+        "proc/sys/kernel/arch",
+        &format!("{}\n", platform.architecture()),
+    )?;
+    match platform {
+        Platform::X86_64 | Platform::MacIntel => fs::create_dir_all(root.join("efi/EFI/refind")),
+        Platform::Arm64 | Platform::Snapdragon => {
+            write_file(root, "kernel-after", NEW_KERNEL_IMAGE)?;
+            write_file(root, KERNEL_IMAGE, INSTALLED_KERNEL_IMAGE)
+        }
+        Platform::AppleSilicon => write_file(root, "efi/m1n1/boot.bin", "aurora"),
+    }
+}
+
+fn manifest(release: &Release<'_>, platform: Option<Platform>) -> String {
     let quoted = |items: &[&str]| {
         items
             .iter()
@@ -340,12 +394,21 @@ fn manifest(release: &Release<'_>) -> String {
             .collect::<Vec<_>>()
             .join(", ")
     };
+    let target = platform.map_or_else(String::new, |platform| {
+        format!(
+            "platform = \"{platform}\"\narchitecture = \"{}\"\n",
+            platform.architecture()
+        )
+    });
+    let package = platform.map(|platform| format!("crownos-platform-{platform}"));
+    let mut packages = release.packages.to_vec();
+    packages.extend(package.as_deref());
     format!(
-        "version = \"{}\"\nbuild_id = \"fixture\"\nchannel = \"stable\"\nrestart = \"{}\"\nnotes = \"notes.md\"\nreleases = [{}]\npackages = [{}]\nretired = [{}]\n",
+        "{target}version = \"{}\"\nbuild_id = \"fixture\"\nchannel = \"stable\"\nrestart = \"{}\"\nnotes = \"notes.md\"\nreleases = [{}]\npackages = [{}]\nretired = [{}]\n",
         release.version,
         release.restart,
         quoted(release.releases),
-        quoted(release.packages),
+        quoted(&packages),
         quoted(release.retired)
     )
 }
@@ -357,16 +420,21 @@ fn write_repository(root: &Path, options: &Options<'_>) -> std::io::Result<()> {
             .iter()
             .map(|next| (format!("v{}", next.version), next)),
     );
+    let platform = platform_directory(options.platform);
     for (channel, release) in channels {
         for (file, contents) in [
-            ("manifest.toml", manifest(release)),
+            ("manifest.toml", manifest(release, options.platform)),
             (
                 "notes.md",
                 format!("## CrownOS {}\n\nFaster updates.\n", release.version),
             ),
         ] {
-            write_file(root, &format!("repo/{channel}/{file}"), &contents)?;
-            write_file(root, &format!("repo/{channel}/{file}.sig"), "signature")?;
+            write_file(root, &format!("repo/{platform}{channel}/{file}"), &contents)?;
+            write_file(
+                root,
+                &format!("repo/{platform}{channel}/{file}.sig"),
+                "signature",
+            )?;
         }
     }
     Ok(())
@@ -409,6 +477,9 @@ fn write_tools(root: &Path) -> std::io::Result<()> {
                if [ -e '{root_text}/fail/install' ]; then echo 'error: failed to commit transaction' >&2; exit 1; fi\n\
                if [ -e '{root_text}/fail/slow-install' ]; then sleep 1; fi\n\
                if [ -e '{root_text}/fail/install-late' ]; then cp '{root_text}/versions-after' '{root_text}/versions'; echo 'error: failed to commit transaction' >&2; exit 1; fi\n\
+               if [ -e '{root_text}/{KERNEL_IMAGE}' ]; then\n\
+                 '{root_text}/tools/crownos-esp-kernel' install || echo 'error: command failed to execute correctly' >&2\n\
+               fi\n\
                if [ -e '{root_text}/versions-after' ]; then cp '{root_text}/versions-after' '{root_text}/versions'; fi\n\
                echo '(1/2) upgrading crownbar'; echo '(2/2) installing crowndock' ;;\n\
              esac\n"
@@ -428,7 +499,22 @@ fn write_tools(root: &Path) -> std::io::Result<()> {
         &tools.join("crownos-esp-kernel"),
         &format!(
             "echo \"crownos-esp-kernel $*\" >> '{log}'\n\
-             if [ -e '{root_text}/fail/esp-kernel' ]; then echo 'no kernel on the ESP' >&2; exit 1; fi\n"
+             if [ -e '{root_text}/fail/esp-kernel' ]; then echo 'no kernel on the ESP' >&2; exit 1; fi\n\
+             [ -e '{root_text}/{KERNEL_IMAGE}' ] || exit 0\n\
+             case \"$1\" in\n\
+             install)\n\
+               if [ -e '{root_text}/fail/kernel-build' ]; then echo 'no device tree belongs to a known board' >&2; exit 1; fi\n\
+               if rm '{root_text}/fail/kernel-build-once' 2>/dev/null; then exit 1; fi\n\
+               cp '{root_text}/kernel-after' '{root_text}/{KERNEL_IMAGE}' ;;\n\
+             keep) rm -rf '{root_text}/{ROLLBACK_ADDONS}'; cp '{root_text}/{KERNEL_IMAGE}' '{root_text}/{ROLLBACK_KERNEL_IMAGE}' ;;\n\
+             rollback-entry)\n\
+               if [ -e '{root_text}/fail/rollback-entry' ]; then echo 'ukify could not build the rollback entry' >&2; exit 1; fi\n\
+               [ -s '{root_text}/{ROLLBACK_KERNEL_IMAGE}' ] || exit 1\n\
+               mkdir -p '{root_text}/{ROLLBACK_ADDONS}'\n\
+               echo \"crownos.recover=$2\" > '{root_text}/{ROLLBACK_ADDONS}/recover.addon.efi' ;;\n\
+             remove-rollback-entry) rm -rf '{root_text}/{ROLLBACK_ADDONS}' '{root_text}/{ROLLBACK_KERNEL_IMAGE}' ;;\n\
+             restore) cp '{root_text}/{ROLLBACK_KERNEL_IMAGE}' '{root_text}/{KERNEL_IMAGE}' ;;\n\
+             esac\n"
         ),
     )?;
     write_script(

@@ -99,7 +99,7 @@ pub enum FailedStep {
     Restart,
 }
 
-/// The snapshot to boot from the hidden rEFInd menu to get `from` back.
+/// The snapshot to boot from the hidden boot menu to get `from` back.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rollback {
     pub snapshot: SnapperNumber,

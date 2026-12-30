@@ -1,10 +1,21 @@
 use anyhow::bail;
 use update_manifest::{
-    Channel,
-    chain::{server_url, server_value, split_server_url},
+    Channel, Platform,
+    chain::{foreign_platform, server_url, server_value, split_server_url},
 };
 
 const CROWNOS_SECTION: &str = "[crownos]";
+
+/// Refuses a `[crownos]` section that would install packages of another platform.
+pub fn require_own_repository(conf: &str, installed: Platform) -> anyhow::Result<()> {
+    match foreign_platform(conf, installed) {
+        Some(foreign) => bail!(
+            "/etc/pacman.conf points [crownos] at the repository for {foreign}, \
+             but this system is CrownOS for {installed}"
+        ),
+        None => Ok(()),
+    }
+}
 
 /// `conf` with every `Server` line of `[crownos]` pointed at `channel`. The
 /// rest of the file stays byte for byte.
@@ -56,7 +67,22 @@ mod tests {
             rewritten,
             CONF.replace("repo.crownos.org/v0.4.0", "repo.crownos.org/v0.4.1")
         );
-        assert_eq!(installed_channel(&rewritten), Some("v0.4.1".parse()?));
+        assert_eq!(
+            installed_channel(&rewritten).map(|path| path.channel),
+            Some("v0.4.1".parse()?)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_platform_directory_stays() -> anyhow::Result<()> {
+        let conf = CONF.replace("repo.crownos.org/", "repo.crownos.org/arm64/");
+        assert_eq!(
+            with_channel(&conf, "v0.4.1".parse()?)?,
+            conf.replace("arm64/v0.4.0", "arm64/v0.4.1")
+        );
+        require_own_repository(&conf, Platform::Arm64)?;
+        assert!(require_own_repository(&conf, Platform::Snapdragon).is_err());
         Ok(())
     }
 

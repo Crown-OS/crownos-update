@@ -2,7 +2,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use anyhow::Context;
 use tokio::process::Command;
-use update_manifest::{PackageName, ReleaseVersion, chain::channel_of};
+use update_manifest::{PackageName, Platform, ReleaseVersion, chain::channel_of};
 use update_proto::{ApplyStep, FailedStep, Failure, NextRelease, Phase, Rollback};
 
 use super::{
@@ -11,15 +11,14 @@ use super::{
     persisted::{AppliedMarker, InProgressUpdate},
 };
 use crate::{
-    pacman_conf::with_channel,
     process::stream,
     rollback::{
-        create_rollback_snapshot, delete_snapshot, keep_kernel, prune_replaced_roots,
-        prune_rollback_snapshots, remove_rollback_entry, rollback_snapshot_exists,
-        write_rollback_entry,
+        BootLoader, create_rollback_snapshot, delete_snapshot, prune_replaced_roots,
+        prune_rollback_snapshots, rollback_snapshot_exists,
     },
     utils::{
-        atomic_write::write_atomically, boot_marker::BootMarker, sleep_inhibitor::SleepInhibitor,
+        atomic_write::write_atomically, boot_marker::BootMarker,
+        installed_platform::installed_platform, sleep_inhibitor::SleepInhibitor,
     },
 };
 
@@ -42,18 +41,33 @@ impl Engine {
     /// system. An update that already has its rollback continues where it
     /// stopped and never makes a second snapshot.
     pub(super) async fn apply(&self) -> Result<(), StepFailure> {
-        let (next, installed, failure) = self.published.with(|snapshot| {
+        let (next, installed, failure, unfinished) = self.published.with(|snapshot| {
             (
                 snapshot.next.clone(),
                 snapshot.installed.clone(),
                 snapshot.failure.clone(),
+                snapshot.in_progress.clone(),
             )
         });
         let next = next
             .context("no update is available")
             .at(failed_at(ApplyStep::Snapshot))?;
+        let (platform, boot_loader) =
+            self.update_target(&next)
+                .await
+                .map_err(|error| StepFailure {
+                    step: failed_at(
+                        unfinished
+                            .and_then(|update| update.completed.following())
+                            .unwrap_or(ApplyStep::Snapshot),
+                    ),
+                    error,
+                    rollback: failure
+                        .as_ref()
+                        .and_then(|failure| failure.rollback.clone()),
+                })?;
         let resumed = self
-            .resumable_update(&next, installed.as_ref(), failure.as_ref())
+            .resumable_update(boot_loader, &next, installed.as_ref(), failure.as_ref())
             .await;
         self.refuse_while_packages_are_installed(resumed.as_ref())
             .await?;
@@ -64,11 +78,17 @@ impl Engine {
                 update
             }
             None => {
+                boot_loader
+                    .require_ready(&self.paths, platform)
+                    .await
+                    .at(failed_at(ApplyStep::Snapshot))?;
                 let from = installed
                     .context("cannot tell which CrownOS release is installed")
                     .at(failed_at(ApplyStep::Snapshot))?;
                 _awake = self.start_apply(ApplyStep::Snapshot, &next).await?;
-                let rollback = self.prepare_rollback(&from, &next.version).await?;
+                let rollback = self
+                    .prepare_rollback(boot_loader, &from, &next.version)
+                    .await?;
                 InProgressUpdate {
                     from,
                     to: next.version.clone(),
@@ -81,7 +101,19 @@ impl Engine {
                 }
             }
         };
-        self.continue_update(update).await
+        self.continue_update(boot_loader, update).await
+    }
+
+    /// The platform of this system and its boot loader, for a release that fits
+    /// them. The saved manifest was checked against the platform when it was
+    /// downloaded; the check here covers a state directory from another system.
+    async fn update_target(&self, next: &NextRelease) -> anyhow::Result<(Platform, BootLoader)> {
+        let platform = installed_platform(&self.paths).await?;
+        if let Some(manifest) = self.store.load_next_manifest(&next.version).await {
+            manifest.expect_platform(platform)?;
+        }
+        self.conf_on_channel(channel_of(&next.version)).await?;
+        Ok((platform, BootLoader::of(platform)?))
     }
 
     /// The choice to update ends a rollback hold. The apply stops when the
@@ -117,6 +149,7 @@ impl Engine {
     /// failure hint always names an entry that exists.
     async fn resumable_update(
         &self,
+        boot_loader: BootLoader,
         next: &NextRelease,
         installed: Option<&ReleaseVersion>,
         failure: Option<&Failure>,
@@ -138,8 +171,9 @@ impl Engine {
                 return None;
             }
         }
-        if let Err(error) =
-            write_rollback_entry(&self.paths, &rollback.from, rollback.snapshot).await
+        if let Err(error) = boot_loader
+            .write_rollback_entry(&self.paths, &rollback.from, rollback.snapshot)
+            .await
         {
             tracing::warn!("cannot write the rollback entry again: {error:#}");
             return None;
@@ -170,10 +204,11 @@ impl Engine {
         }
     }
 
-    /// Snapshot, kernel pair and rEFInd entry. A failure after the snapshot
+    /// Snapshot, kept kernel and boot entry. A failure after the snapshot
     /// deletes it again, so no rollback without a boot entry is left behind.
     async fn prepare_rollback(
         &self,
+        boot_loader: BootLoader,
         from: &ReleaseVersion,
         to: &ReleaseVersion,
     ) -> Result<Rollback, StepFailure> {
@@ -181,12 +216,16 @@ impl Engine {
             .await
             .at(failed_at(ApplyStep::Snapshot))?;
         self.enter(ApplyStep::KeepKernel).await;
-        let prepared = match keep_kernel(&self.paths).await {
-            Ok(()) => write_rollback_entry(&self.paths, from, number).await,
+        let prepared = match boot_loader.keep_kernel(&self.paths).await {
+            Ok(()) => {
+                boot_loader
+                    .write_rollback_entry(&self.paths, from, number)
+                    .await
+            }
             Err(error) => Err(error),
         };
         if let Err(error) = prepared {
-            if let Err(cleanup) = remove_rollback_entry(&self.paths).await {
+            if let Err(cleanup) = boot_loader.remove_rollback_entry(&self.paths).await {
                 tracing::warn!("cannot remove the rollback entry: {cleanup:#}");
             }
             if let Err(cleanup) = delete_snapshot(&self.paths, number).await {
@@ -211,7 +250,11 @@ impl Engine {
 
     /// Runs every step after `update.completed` and records each one, so a
     /// restart of the daemon continues at the right step.
-    async fn continue_update(&self, mut update: InProgressUpdate) -> Result<(), StepFailure> {
+    async fn continue_update(
+        &self,
+        boot_loader: BootLoader,
+        mut update: InProgressUpdate,
+    ) -> Result<(), StepFailure> {
         let start = first_step_of(&update);
         let rollback = update.rollback.clone();
         self.record_progress(&update)
@@ -219,7 +262,7 @@ impl Engine {
             .recoverable_by(failed_at(start), &rollback)?;
         if start <= ApplyStep::Install {
             self.enter(ApplyStep::Install).await;
-            self.install(&update)
+            self.install(boot_loader, &update)
                 .await
                 .recoverable_by(failed_at(ApplyStep::Install), &rollback)?;
             update.restart = self.restart_found_after_install(&update).await;
@@ -269,22 +312,25 @@ impl Engine {
         Ok(())
     }
 
-    async fn install(&self, update: &InProgressUpdate) -> anyhow::Result<()> {
+    async fn install(
+        &self,
+        boot_loader: BootLoader,
+        update: &InProgressUpdate,
+    ) -> anyhow::Result<()> {
         self.write_override_conf(channel_of(&update.to)).await?;
         self.run_pacman(
             Transaction::Upgrade,
             &update.new_packages,
             Phase::Applying(ApplyStep::Install),
         )
-        .await
+        .await?;
+        boot_loader.require_new_kernel(&self.paths).await
     }
 
     async fn switch_channel(&self, to: &ReleaseVersion) -> anyhow::Result<()> {
         let path = &self.paths.pacman_conf;
-        let conf = tokio::fs::read_to_string(path)
-            .await
-            .with_context(|| format!("cannot read {}", path.display()))?;
-        write_atomically(path, with_channel(&conf, channel_of(to))?.as_bytes())
+        let conf = self.conf_on_channel(channel_of(to)).await?;
+        write_atomically(path, conf.as_bytes())
             .await
             .with_context(|| format!("cannot write {}", path.display()))
     }

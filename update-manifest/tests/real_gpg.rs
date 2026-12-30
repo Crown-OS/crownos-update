@@ -7,7 +7,10 @@ use std::{
     process::Command,
 };
 
-use update_manifest::{Channel, Keyring, PublishedFileError, VerifyError, fetch_verified};
+use update_manifest::{
+    Channel, Keyring, ManifestError, Platform, PublishedFileError, RepositoryLayout, VerifyError,
+    fetch_verified,
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -72,7 +75,7 @@ impl SigningKey {
         let file = file.to_string_lossy();
         gpg(
             &self.homedir,
-            &["--detach-sign", "--output", &signature, &file],
+            &["--yes", "--detach-sign", "--output", &signature, &file],
         )?;
         Ok(())
     }
@@ -114,12 +117,13 @@ fn real_gpg_verifies_pins_and_rejects_tampering() -> TestResult {
     let repository = format!("file://{}", root.path().join("repo").display());
 
     let trusted = keyring(root.path(), &key, &key.fingerprint)?;
-    let verified = fetch_verified(&repository, Channel::Stable, &trusted)?;
+    let legacy_stable = RepositoryLayout::Legacy.channel(Channel::Stable);
+    let verified = fetch_verified(&repository, legacy_stable, &trusted)?;
     assert_eq!(verified.bytes, MANIFEST.as_bytes());
 
     fs::write(&manifest_file, MANIFEST.replace("crownbar", "crowndock"))?;
     assert!(matches!(
-        fetch_verified(&repository, Channel::Stable, &trusted),
+        fetch_verified(&repository, legacy_stable, &trusted),
         Err(PublishedFileError::Verify {
             source: VerifyError::BadSignature,
             ..
@@ -133,11 +137,78 @@ fn real_gpg_verifies_pins_and_rejects_tampering() -> TestResult {
         "FEEDFACEFEEDFACEFEEDFACEFEEDFACEFEEDFACE",
     )?;
     assert!(matches!(
-        fetch_verified(&repository, Channel::Stable, &unlisted),
+        fetch_verified(&repository, legacy_stable, &unlisted),
         Err(PublishedFileError::Verify {
             source: VerifyError::Untrusted(_),
             ..
         })
     ));
+    Ok(())
+}
+
+/// One key signs every platform, so a mirror can serve a genuine manifest at
+/// the address of another platform.
+#[test]
+fn a_genuine_manifest_of_another_platform_is_refused() -> TestResult {
+    if !gpg_available() {
+        eprintln!("gpg is not installed; skipping");
+        return Ok(());
+    }
+    let root = tempfile::Builder::new().prefix("cos").tempdir_in("/tmp")?;
+    let key = SigningKey::generate(&root.path().join("gnupg"))?;
+    let trusted = keyring(root.path(), &key, &key.fingerprint)?;
+    let repository = format!("file://{}", root.path().join("repo").display());
+    let publish = |path: &str, manifest: &str| -> TestResult {
+        let directory = root.path().join("repo").join(path);
+        fs::create_dir_all(&directory)?;
+        let file = directory.join("manifest.toml");
+        fs::write(&file, manifest)?;
+        key.sign(&file)
+    };
+    let of_platform = |platform: Platform| {
+        MANIFEST
+            .replace(
+                "releases",
+                &format!(
+                    "platform = \"{platform}\"\narchitecture = \"{}\"\nreleases",
+                    platform.architecture()
+                ),
+            )
+            .replace(
+                "\"crownbar\"",
+                &format!("\"crownbar\", \"crownos-platform-{platform}\""),
+            )
+    };
+    for platform in Platform::ALL {
+        publish(&format!("{platform}/stable"), &of_platform(platform))?;
+        let path = RepositoryLayout::ByPlatform(platform).channel(Channel::Stable);
+        let verified = fetch_verified(&repository, path, &trusted)?;
+        assert_eq!(verified.manifest.platform, platform);
+        let missing =
+            of_platform(platform).replace(&format!(", \"crownos-platform-{platform}\""), "");
+        publish(&format!("{platform}/stable"), &missing)?;
+        assert!(matches!(
+            fetch_verified(&repository, path, &trusted),
+            Err(PublishedFileError::Manifest(ManifestError::MissingPlatformPackage(id))) if id == platform
+        ));
+    }
+    publish("snapdragon/testing", &of_platform(Platform::Arm64))?;
+    publish("arm64/testing", MANIFEST)?;
+    publish("testing", &of_platform(Platform::MacIntel))?;
+    for layout in [
+        RepositoryLayout::ByPlatform(Platform::Snapdragon),
+        RepositoryLayout::ByPlatform(Platform::Arm64),
+        RepositoryLayout::Legacy,
+    ] {
+        assert!(
+            matches!(
+                fetch_verified(&repository, layout.channel(Channel::Testing), &trusted),
+                Err(PublishedFileError::Manifest(
+                    ManifestError::WrongPlatform { .. }
+                ))
+            ),
+            "{layout:?}"
+        );
+    }
     Ok(())
 }

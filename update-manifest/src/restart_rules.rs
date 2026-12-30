@@ -5,7 +5,13 @@ use serde::{Deserialize, Serialize};
 use crate::{PackageName, RestartKind};
 
 const KERNEL_EXTRAS: [&str; 3] = ["-headers", "-dbg", "-docs"];
-const REBOOT_KERNELS: [&str; 3] = ["linux", "linux-lts", "linux-zen"];
+const REBOOT_KERNELS: [&str; 5] = [
+    "linux",
+    "linux-lts",
+    "linux-zen",
+    "linux-aarch64",
+    "linux-aurora",
+];
 const SOFT_REBOOT_PACKAGES: [&str; 7] = [
     "glibc",
     "systemd",
@@ -87,6 +93,9 @@ mod tests {
             ("linux", Some(Reboot)),
             ("linux-lts", Some(Reboot)),
             ("linux-zen", Some(Reboot)),
+            ("linux-aarch64", Some(Reboot)),
+            ("linux-aarch64-headers", None),
+            ("linux-aurora", Some(Reboot)),
             ("linux-api-headers", None),
             ("linux-firmware", None),
             ("linux-firmware-nvidia", None),

@@ -1,14 +1,18 @@
 use anyhow::{Context, anyhow};
 use tokio::task::spawn_blocking;
 use update_manifest::{
-    Channel, PackageName, ReleaseManifest, ReleaseVersion, VerifiedManifest,
+    Channel, ChannelPath, PackageName, ReleaseManifest, ReleaseVersion, VerifiedManifest,
     chain::{channel_of, index_channel, installed_channel, next_release},
     fetch_notes, fetch_verified, installed_version,
 };
 use update_proto::{DownloadStatus, FailedStep, NextRelease, Phase, UnixSeconds};
 
 use super::{AtStep, Engine, StepFailure};
-use crate::{paths::Paths, utils::installed_packages::installed_packages};
+use crate::{
+    pacman_conf::require_own_repository,
+    paths::Paths,
+    utils::{installed_packages::installed_packages, installed_platform::installed_platform},
+};
 
 /// Notes travel inside every snapshot, which must fit one IPC frame.
 const MAX_NOTES_BYTES: usize = 32 * 1024;
@@ -16,6 +20,8 @@ const MAX_NOTES_BYTES: usize = 32 * 1024;
 pub struct DetectedRelease {
     pub version: Option<ReleaseVersion>,
     pub channel: Option<Channel>,
+    /// The channel directory to update from, or why there is none.
+    source: anyhow::Result<ChannelPath>,
 }
 
 struct FoundRelease {
@@ -24,15 +30,15 @@ struct FoundRelease {
 }
 
 impl DetectedRelease {
-    pub fn require(&self) -> anyhow::Result<(&ReleaseVersion, Channel)> {
+    pub fn require(&self) -> anyhow::Result<(&ReleaseVersion, ChannelPath)> {
         let version = self
             .version
             .as_ref()
             .context("cannot tell which CrownOS release is installed")?;
-        let channel = self
-            .channel
-            .context("/etc/pacman.conf does not pin [crownos] to a release channel")?;
-        Ok((version, channel))
+        match &self.source {
+            Ok(path) => Ok((version, *path)),
+            Err(error) => Err(anyhow!("{error:#}")),
+        }
     }
 }
 
@@ -42,19 +48,34 @@ pub async fn detect_installed(paths: &Paths) -> DetectedRelease {
         .await
         .ok()
         .flatten();
-    let channel = tokio::fs::read_to_string(&paths.pacman_conf)
+    let conf = tokio::fs::read_to_string(&paths.pacman_conf)
         .await
-        .ok()
-        .and_then(|conf| installed_channel(&conf));
-    DetectedRelease { version, channel }
+        .unwrap_or_default();
+    let pinned = installed_channel(&conf);
+    DetectedRelease {
+        version,
+        channel: pinned.map(|path| path.channel),
+        source: own_channel(paths, &conf, pinned).await,
+    }
+}
+
+async fn own_channel(
+    paths: &Paths,
+    conf: &str,
+    pinned: Option<ChannelPath>,
+) -> anyhow::Result<ChannelPath> {
+    let platform = installed_platform(paths).await?;
+    let path = pinned.context("/etc/pacman.conf does not pin [crownos] to a release channel")?;
+    require_own_repository(conf, platform)?;
+    Ok(path)
 }
 
 impl Engine {
     pub(super) async fn check(&self) -> Result<(), StepFailure> {
         self.begin(Phase::Checking).await;
         let detected = self.refresh_installed().await;
-        let (installed, channel) = detected.require().at(FailedStep::DetectRelease)?;
-        let found = find_next_release(&self.paths, installed, channel)
+        let (installed, path) = detected.require().at(FailedStep::DetectRelease)?;
+        let found = find_next_release(&self.paths, installed, path)
             .await
             .at(FailedStep::Check)?;
         let next = match &found {
@@ -111,21 +132,21 @@ impl Engine {
 async fn find_next_release(
     paths: &Paths,
     installed: &ReleaseVersion,
-    channel: Channel,
+    path: ChannelPath,
 ) -> anyhow::Result<Option<FoundRelease>> {
     let paths = paths.clone();
     let installed = installed.clone();
     spawn_blocking(move || -> anyhow::Result<Option<FoundRelease>> {
         let index = fetch_verified(
             &paths.repository_url,
-            index_channel(channel),
+            path.layout.channel(index_channel(path.channel)),
             &paths.keyring,
         )?;
         index.manifest.validate_chain()?;
-        let Some(next) = next_release(&installed, channel, &index.manifest) else {
+        let Some(next) = next_release(&installed, path.channel, &index.manifest) else {
             return Ok(None);
         };
-        let next_channel = channel_of(next);
+        let next_channel = path.layout.channel(channel_of(next));
         let verified = fetch_verified(&paths.repository_url, next_channel, &paths.keyring)?;
         verified.manifest.expect_version(next)?;
         let notes = match &verified.manifest.notes {

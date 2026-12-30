@@ -8,11 +8,49 @@ snapshot and keeps the current kernel, so you can go back from the boot menu.
 
 | Crate | Kind | Purpose |
 |---|---|---|
-| `update-manifest` | library | Release versions, the signed `manifest.toml`, the release chain and the channel rules. The `fetch` feature adds the download and the signature check against the pacman keyring. |
+| `update-manifest` | library | Release versions, the platforms, the signed `manifest.toml`, the release chain and the channel rules. The `fetch` feature adds the download and the signature check against the pacman keyring. |
 | `update-proto` | library | The `crownos-ipc` contract: `state`, `check`, `download`, `apply`, `restart`, the `StateChanged` and `Progress` events, and the `Snapshot` types. `Snapshot.rolled_back` tells that the system runs a rolled-back root and holds the failed release. |
 | `update-client` | library | `UpdateClient` for apps such as Settings: connect, call the verbs and read the events in order. |
 | `crownos-updated` | binary | The root daemon. It runs each step and keeps the state. |
 | `crownos-update-notify` | binary | A user service. It shows one notification for each new release. A click opens Settings on System Updates. |
+
+## Platforms
+
+Each platform has its own repository, manifest and boot loader:
+
+| Platform | Architecture | Boot loader | Way back |
+|---|---|---|---|
+| `x86_64` | x86_64 | rEFInd | The kept kernel pair and a hidden rEFInd entry |
+| `mac-intel` | x86_64 | rEFInd | The same. `/efi/EFI/refind` must exist before the update. |
+| `arm64` | aarch64 | systemd-boot | `crownos-rollback.efi` and its addon |
+| `snapdragon` | aarch64 | systemd-boot | The same |
+| `apple-silicon` | aarch64 | Aurora | None. The daemon downloads an update, but always refuses `apply`. |
+
+- **Identity**: the package `crownos-platform-<id>` installs
+  `/usr/lib/crownos/platform`, which holds the platform ID. When the file is
+  missing on an x86_64 kernel, the platform is `x86_64`, because older
+  releases do not have the file. In all other cases a missing file, an unknown
+  ID or an ID that does not fit `/proc/sys/kernel/arch` is an error, and the
+  daemon does not update the system.
+- **URLs**: a channel is at
+  `https://repo.crownos.org/<platform>/<channel>/`, with the packages in
+  `$arch` and the manifest in `manifest.toml`. The older layout
+  `https://repo.crownos.org/<channel>/` means `x86_64`. The daemon reads the
+  layout from the `[crownos]` server in `pacman.conf` and keeps it, so an older
+  system stays on its layout.
+- **Manifest**: `platform` names the platform of the release. A manifest
+  without it is for `x86_64`. The daemon refuses a manifest when `platform` is
+  not the platform of its URL, when `architecture` does not fit `platform`, or
+  when `packages` has the `crownos-platform-` package of another platform.
+  Each platform release must include its own platform package. Only legacy
+  x86-64 releases without an architecture can omit it. A correct signature
+  does not change these checks.
+- **`pacman.conf`**: each `[crownos]` server must belong to the installed
+  platform. The daemon looks at this before each pacman command that can
+  download or install, and before it writes the new channel.
+
+The daemon looks at the platform again at the start of `apply`, before it makes
+a snapshot.
 
 ## The socket
 
@@ -115,8 +153,8 @@ check or the download, and `apply` stays allowed.
    with the message "Another program is installing packages. Wait until it
    stops, then try again. If no program is installing packages, remove
    /var/lib/pacman/db.lck." An update that already has its rollback keeps the
-   rollback in the failure. Then make a snapper snapshot, keep the kernel pair, write the
-   rollback entry for rEFInd, run one `pacman -Syu`, point `/etc/pacman.conf`
+   rollback in the failure. Then make a snapper snapshot, keep the kernel, write the
+   rollback entry (see The way back), run one `pacman -Syu`, point `/etc/pacman.conf`
    at the new release and run `/usr/lib/crownos/post-update` if the release
    has one. When an apply fails after the snapshot, or the daemon stops during
    it, the next apply uses the same snapshot and continues after the last
@@ -134,7 +172,7 @@ check or the download, and `apply` stays allowed.
 
    | Restart | Packages |
    |---|---|
-   | Reboot | `linux`, `linux-lts`, `linux-zen`, `linux-cachyos*` (not `-headers`, `-dbg`, `-docs`), `nvidia*`, `*-nvidia*` |
+   | Reboot | `linux`, `linux-lts`, `linux-zen`, `linux-aarch64`, `linux-aurora`, `linux-cachyos*` (not `-headers`, `-dbg`, `-docs`), `nvidia*`, `*-nvidia*` |
    | Soft reboot | `glibc`, `systemd`, `systemd-libs`, `dbus`, `dbus-broker`, `dbus-broker-units`, `crownos-update` |
    | None | all other packages: they add no restart, and the `restart` of the release manifest applies |
 
@@ -154,6 +192,33 @@ On SIGTERM the daemon stops the socket, lets the running verb finish and then
 exits with status 0. A running apply goes to its end: the upgrade, the channel
 switch, the post-update script and the applied marker. The `TimeoutStopSec` of
 the unit limits the wait. Verbs that are still in the queue do not run.
+
+### The way back
+
+The daemon calls `/usr/bin/crownos-esp-kernel` of the platform package.
+
+- **rEFInd**: `keep` copies the kernel pair. The daemon writes the hidden entry
+  in the rEFInd files.
+- **systemd-boot**: the kernel is one unified kernel image,
+  `/efi/EFI/Linux/crownos.efi`, that holds the kernel arguments and the device
+  trees. The helper writes all files on the EFI partition:
+  1. `keep` copies the image to `crownos-rollback.efi`.
+  2. `rollback-entry <N>` writes
+     `crownos-rollback.efi.extra.d/recover.addon.efi`, which adds
+     `crownos.recover=<N>` to the arguments of the copy.
+  3. The pacman hook runs `install`, which builds the new `crownos.efi`.
+- pacman exits with status 0 when a hook fails. So on systemd-boot the daemon
+  compares `crownos.efi` with `crownos-rollback.efi` after the upgrade. When they
+  are equal, it runs `install` itself. When `install` fails, the `install` step
+  fails and the rollback stays.
+- When `keep` or `rollback-entry` fails, the daemon runs
+  `remove-rollback-entry`, deletes the snapshot and does not start pacman.
+- The daemon refuses an ARM update before the snapshot when `crownos.efi` is
+  missing or Secure Boot is on. The addon has no signature, and with Secure Boot
+  the firmware does not accept it.
+- After a rollback boot, `crownos-recover-finish.service` runs `restore`. The
+  daemon does not run it, because later in the session it could replace a
+  newer kernel image.
 
 ### The post-update script
 
@@ -241,6 +306,9 @@ and a directory of fake tools:
 - `ROOT/etc/pacman.conf` with a `[crownos]` section and
   `Server = https://repo.crownos.org/v0.4.0/$arch`.
 - `ROOT/etc/passwd` and `ROOT/etc/group` that put your user in `wheel`.
+- `ROOT/proc/sys/kernel/arch` with `x86_64`. For another platform, also
+  `ROOT/usr/lib/crownos/platform`. An ARM fixture needs `aarch64` and
+  `ROOT/efi/EFI/Linux/crownos.efi`.
 - `ROOT/etc/kernel/cmdline`, `ROOT/efi/EFI/refind/` and
   `ROOT/usr/share/pacman/keyrings/crownos-trusted`.
 - `TOOLS/pacman`, `TOOLS/snapper`, `TOOLS/gpg`, `TOOLS/systemctl` and
@@ -276,6 +344,10 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
+
+`crownos-updated/tests/esp_kernel_contract.rs` runs the real
+`crownos-esp-kernel` for systemd-boot from `../crownos-iso`. It passes without
+a check when that repository is not there.
 
 ## License
 

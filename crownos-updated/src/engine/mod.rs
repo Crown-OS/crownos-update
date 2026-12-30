@@ -250,6 +250,8 @@ mod tests {
     async fn offline_engine(root: &std::path::Path) -> Result<Engine, Box<dyn std::error::Error>> {
         std::fs::create_dir_all(root.join("etc"))?;
         std::fs::write(root.join("etc/os-release"), "VERSION_ID=0.4.0\n")?;
+        std::fs::create_dir_all(root.join("proc/sys/kernel"))?;
+        std::fs::write(root.join("proc/sys/kernel/arch"), "x86_64\n")?;
         std::fs::write(
             root.join("etc/pacman.conf"),
             "[crownos]\nServer = https://repo.crownos.org/v0.4.0/$arch\n",

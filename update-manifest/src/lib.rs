@@ -4,11 +4,14 @@
 
 pub mod chain;
 mod channel;
+mod channel_path;
 pub mod endpoint;
 mod installed;
+mod installed_platform;
 mod manifest;
 mod notes_file_name;
 mod package_name;
+mod platform;
 mod restart;
 mod restart_rules;
 pub mod utils;
@@ -22,10 +25,13 @@ mod verified;
 pub mod verify;
 
 pub use channel::{Channel, ChannelError};
+pub use channel_path::{ChannelPath, RepositoryLayout};
 pub use installed::installed_version;
+pub use installed_platform::{InstalledPlatformError, installed_platform};
 pub use manifest::{ManifestError, ReleaseManifest};
 pub use notes_file_name::{NotesFileName, NotesFileNameError};
 pub use package_name::{PackageName, PackageNameError};
+pub use platform::{Architecture, ArchitectureError, Platform, PlatformError};
 pub use restart::RestartKind;
 pub use restart_rules::{RestartNeed, restart_need, restart_needed_by};
 pub use version::{CommitId, ReleaseNumber, ReleaseVersion, TestingBuild, VersionError};

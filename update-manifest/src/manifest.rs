@@ -1,7 +1,11 @@
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::{Channel, NotesFileName, PackageName, ReleaseVersion, RestartKind};
+use crate::{
+    Architecture, Channel, NotesFileName, PackageName, Platform, ReleaseVersion, RestartKind,
+};
+
+const PLATFORM_PACKAGE_PREFIX: &str = "crownos-platform-";
 
 /// The published `manifest.toml`; the `[[package]]` version table is not needed here.
 #[derive(Clone, Debug, Deserialize)]
@@ -9,6 +13,10 @@ pub struct ReleaseManifest {
     pub version: ReleaseVersion,
     pub build_id: String,
     pub channel: Channel,
+    /// A manifest from before the platforms names none and is for x86_64.
+    #[serde(default)]
+    pub platform: Platform,
+    pub architecture: Option<Architecture>,
     #[serde(default)]
     pub restart: RestartKind,
     pub notes: Option<NotesFileName>,
@@ -39,6 +47,20 @@ pub enum ManifestError {
         expected: ReleaseVersion,
         found: ReleaseVersion,
     },
+    #[error("the release is for {found}, but this system is CrownOS for {expected}")]
+    WrongPlatform { expected: Platform, found: Platform },
+    #[error("the release for {platform} names the architecture {found}")]
+    WrongArchitecture {
+        platform: Platform,
+        found: Architecture,
+    },
+    #[error("the release for {platform} installs {package}, which belongs to another platform")]
+    ForeignPlatformPackage {
+        platform: Platform,
+        package: PackageName,
+    },
+    #[error("the release does not include crownos-platform-{0}")]
+    MissingPlatformPackage(Platform),
 }
 
 impl ReleaseManifest {
@@ -69,6 +91,44 @@ impl ReleaseManifest {
                 found: self.version.clone(),
             })
         }
+    }
+
+    /// The release fits a system of `expected`: its platform, its architecture
+    /// and the platform package that it installs all agree.
+    pub fn expect_platform(&self, expected: Platform) -> Result<(), ManifestError> {
+        if self.platform != expected {
+            return Err(ManifestError::WrongPlatform {
+                expected,
+                found: self.platform,
+            });
+        }
+        if let Some(found) = self.architecture
+            && found != expected.architecture()
+        {
+            return Err(ManifestError::WrongArchitecture {
+                platform: expected,
+                found,
+            });
+        }
+        let mut found = false;
+        for package in &self.packages {
+            let Some(id) = package.as_str().strip_prefix(PLATFORM_PACKAGE_PREFIX) else {
+                continue;
+            };
+            if id != expected.id() {
+                return Err(ManifestError::ForeignPlatformPackage {
+                    platform: expected,
+                    package: package.clone(),
+                });
+            }
+            found = true;
+        }
+        // Before the split, x86 releases had neither an architecture nor a platform package.
+        let legacy = expected == Platform::X86_64 && self.architecture.is_none();
+        if !found && !legacy {
+            return Err(ManifestError::MissingPlatformPackage(expected));
+        }
+        Ok(())
     }
 }
 
@@ -151,6 +211,84 @@ version = "0.3.0-1"
             let text = PUBLISHED.replace("[\"0.4.0\", \"0.4.1\", \"0.4.2\"]", chain);
             let manifest = ReleaseManifest::parse(text.as_bytes())?;
             assert!(manifest.validate_chain().is_err(), "{broken}");
+        }
+        Ok(())
+    }
+
+    const SNAPDRAGON: &str = r#"
+version = "0.7.0"
+build_id = "0a1b2c"
+channel = "stable"
+platform = "snapdragon"
+architecture = "aarch64"
+releases = ["0.7.0"]
+packages = ["crownos-base", "crownos-platform-snapdragon"]
+"#;
+
+    #[test]
+    fn a_manifest_without_a_platform_is_only_for_x86_64() -> Result<(), ManifestError> {
+        let legacy = ReleaseManifest::parse(PUBLISHED.as_bytes())?;
+        legacy.expect_platform(Platform::X86_64)?;
+        for platform in Platform::ALL
+            .into_iter()
+            .filter(|platform| *platform != Platform::X86_64)
+        {
+            assert!(
+                matches!(
+                    legacy.expect_platform(platform),
+                    Err(ManifestError::WrongPlatform { .. })
+                ),
+                "{platform}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_platform_release_requires_its_own_package() -> Result<(), ManifestError> {
+        for platform in Platform::ALL {
+            let mut manifest = ReleaseManifest::parse(PUBLISHED.as_bytes())?;
+            manifest.platform = platform;
+            manifest.architecture = Some(platform.architecture());
+            assert!(matches!(
+                manifest.expect_platform(platform),
+                Err(ManifestError::MissingPlatformPackage(id)) if id == platform
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn platforms_that_share_an_architecture_are_told_apart() -> Result<(), ManifestError> {
+        let manifest = ReleaseManifest::parse(SNAPDRAGON.as_bytes())?;
+        manifest.expect_platform(Platform::Snapdragon)?;
+        for other in [Platform::Arm64, Platform::AppleSilicon] {
+            assert!(manifest.expect_platform(other).is_err(), "{other}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_manifest_that_contradicts_its_platform_is_refused() -> Result<(), ManifestError> {
+        let wrong_architecture = SNAPDRAGON.replace("\"aarch64\"", "\"x86_64\"");
+        assert!(matches!(
+            ReleaseManifest::parse(wrong_architecture.as_bytes())?
+                .expect_platform(Platform::Snapdragon),
+            Err(ManifestError::WrongArchitecture { .. })
+        ));
+        let foreign_package =
+            SNAPDRAGON.replace("crownos-platform-snapdragon", "crownos-platform-arm64");
+        assert!(matches!(
+            ReleaseManifest::parse(foreign_package.as_bytes())?
+                .expect_platform(Platform::Snapdragon),
+            Err(ManifestError::ForeignPlatformPackage { .. })
+        ));
+        for unknown in ["platform = \"riscv64\"", "platform = \"\"", "platform = 1"] {
+            let text = SNAPDRAGON.replace("platform = \"snapdragon\"", unknown);
+            assert!(
+                ReleaseManifest::parse(text.as_bytes()).is_err(),
+                "{unknown}"
+            );
         }
         Ok(())
     }

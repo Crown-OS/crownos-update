@@ -1,7 +1,7 @@
 use thiserror::Error;
 
 use crate::{
-    Channel, Keyring, ManifestError, NotesFileName, ReleaseManifest, VerifyError,
+    ChannelPath, Keyring, ManifestError, NotesFileName, ReleaseManifest, VerifyError,
     endpoint::{MANIFEST_FILE, channel_file_url, signature_url},
     fetch::{FetchError, fetch},
     verify::verify_detached,
@@ -34,15 +34,18 @@ pub enum PublishedFileError {
     NotesNotUtf8(#[from] std::string::FromUtf8Error),
 }
 
-/// Blocking: downloads `<channel>/manifest.toml` and checks its signature.
+/// Blocking: downloads the `manifest.toml` of a channel, checks its signature
+/// and refuses it when it is for another platform than its directory. One key
+/// signs every platform, so the signature alone does not tell them apart.
 pub fn fetch_verified(
     repository_url: &str,
-    channel: Channel,
+    path: ChannelPath,
     keyring: &Keyring,
 ) -> Result<VerifiedManifest, PublishedFileError> {
-    let url = channel_file_url(repository_url, channel, MANIFEST_FILE);
+    let url = channel_file_url(repository_url, path, MANIFEST_FILE);
     let bytes = fetch_signed(&url, keyring)?;
     let manifest = ReleaseManifest::parse(&bytes)?;
+    manifest.expect_platform(path.platform())?;
     Ok(VerifiedManifest { bytes, manifest })
 }
 
@@ -50,11 +53,11 @@ pub fn fetch_verified(
 /// gives `None`; notes with a bad signature are an error.
 pub fn fetch_notes(
     repository_url: &str,
-    channel: Channel,
+    path: ChannelPath,
     file: &NotesFileName,
     keyring: &Keyring,
 ) -> Result<Option<String>, PublishedFileError> {
-    let url = channel_file_url(repository_url, channel, file.as_str());
+    let url = channel_file_url(repository_url, path, file.as_str());
     match fetch_signed(&url, keyring) {
         Ok(bytes) => Ok(Some(String::from_utf8(bytes)?)),
         Err(PublishedFileError::Fetch {

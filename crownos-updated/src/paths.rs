@@ -10,6 +10,8 @@ const ROOT_OVERRIDE: &str = "CROWNOS_UPDATE_ROOT";
 const TOOLS_OVERRIDE: &str = "CROWNOS_UPDATE_TOOLS";
 const REPOSITORY_OVERRIDE: &str = "CROWNOS_REPOSITORY_URL";
 const SYSTEM_TOOLS: &str = "/usr/bin";
+const SECURE_BOOT_VARIABLE: &str =
+    "/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c";
 
 /// Every file the daemon reads or writes and every program it runs, fixed at
 /// startup. `CROWNOS_UPDATE_ROOT` prefixes each file and
@@ -29,10 +31,16 @@ pub struct Paths {
     pub mountinfo: PathBuf,
     pub snapshots_directory: PathBuf,
     pub os_release: PathBuf,
+    pub platform: PathBuf,
+    pub architecture: PathBuf,
     pub pacman_conf: PathBuf,
     pub override_pacman_conf: PathBuf,
     pub kernel_cmdline: PathBuf,
+    pub refind_directory: PathBuf,
     pub rollback_stanza: PathBuf,
+    pub kernel_image: PathBuf,
+    pub rollback_kernel_image: PathBuf,
+    pub secure_boot: PathBuf,
     pub post_update: PathBuf,
     pub crownos_preset: PathBuf,
     pub applied_presets: PathBuf,
@@ -79,10 +87,16 @@ impl Paths {
             mountinfo: file("/proc/self/mountinfo"),
             snapshots_directory: file("/.snapshots"),
             os_release: file("/etc/os-release"),
+            platform: file("/usr/lib/crownos/platform"),
+            architecture: file("/proc/sys/kernel/arch"),
             pacman_conf: file("/etc/pacman.conf"),
             override_pacman_conf: file("/run/crownos/update/pacman.conf"),
             kernel_cmdline: file("/etc/kernel/cmdline"),
+            refind_directory: file("/efi/EFI/refind"),
             rollback_stanza: file("/efi/EFI/refind/crownos-rollback.conf"),
+            kernel_image: file("/efi/EFI/Linux/crownos.efi"),
+            rollback_kernel_image: file("/efi/EFI/Linux/crownos-rollback.efi"),
+            secure_boot: file(SECURE_BOOT_VARIABLE),
             post_update: file("/usr/lib/crownos/post-update"),
             crownos_preset: file("/usr/lib/systemd/system-preset/80-crownos.preset"),
             applied_presets: file("/var/lib/crownos/update/applied-presets"),
@@ -127,6 +141,12 @@ mod tests {
         assert_eq!(
             paths.rollback_stanza,
             Path::new("/efi/EFI/refind/crownos-rollback.conf")
+        );
+        assert_eq!(paths.platform, Path::new("/usr/lib/crownos/platform"));
+        assert_eq!(paths.kernel_image, Path::new("/efi/EFI/Linux/crownos.efi"));
+        assert_eq!(
+            paths.rollback_kernel_image,
+            Path::new("/efi/EFI/Linux/crownos-rollback.efi")
         );
         assert_eq!(
             paths.tools.esp_kernel,
